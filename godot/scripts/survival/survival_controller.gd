@@ -12,6 +12,8 @@ const SurvivalData = preload("res://scripts/survival/survival_data.gd")
 const Hydrology = preload("res://scripts/survival/hydrology.gd")
 const ZombieScript = preload("res://scripts/survival/zombie.gd")
 const Melee = preload("res://scripts/melee.gd")
+const CombatLoadout = preload("res://scripts/survival/combat_loadout.gd")
+var combat_loadout = CombatLoadout.new()
 const InventoryUI = preload("res://scripts/survival/inventory_ui.gd")
 const ManualUI = preload("res://scripts/survival/survival_manual.gd")
 const DrivingScript = preload("res://scripts/survival/survival_driving.gd")
@@ -119,6 +121,7 @@ func _ready() -> void:
 	player.set("water_query", world.water_at)
 	var info: Dictionary = Net.start_info
 	player.call("start_unarmed")
+	player.set("combat_slot_handler", _select_combat_slot)
 	player.set("interact_handler", _interact)
 	player.set("heal_handler", _quick_heal)
 	player.set("melee_handler", _melee)
@@ -744,6 +747,7 @@ func _on_local_death() -> void:
 	_set_action("", "")
 	_set_infected(0.0)
 	local_dead = true
+	combat_loadout.reset()
 	set_torch(false)
 	set_shield("")
 	_respawn_left = 8.0
@@ -842,6 +846,8 @@ func _apply_inventory(data: Dictionary) -> void:
 			var slot := int(player.call("give_melee", id, SurvivalData.item_name(id)))
 			if slot <= 6 and _melee_slots_ready:
 				_toast("%s no slot %d — aperte %d para pegar" % [SurvivalData.item_name(id), slot, slot])
+	combat_loadout.sync(inv)
+	_apply_combat_loadout()
 	_melee_slots_ready = true # a primeira mochila (ao entrar) não enche a tela de avisos
 	# Reserva de cada arma = munição do tipo dela na mochila.
 	var reserve: Dictionary = player.get("reserve_ammo")
@@ -894,13 +900,18 @@ func _on_drop(item: String, amount: int) -> void:
 
 ## Escudo no braço esquerdo ("" tira). A mão esquerda é uma só: apaga a tocha.
 func set_shield(id: String) -> void:
-	shield_in_arm = id if not id.is_empty() and int(inv.get(id, 0)) > 0 and not local_dead else ""
-	if not shield_in_arm.is_empty() and torch_in_hand:
-		set_torch(false)
-	player.call("set_shield", shield_in_arm)
-	inventory.set("shield_on", shield_in_arm)
-	if inventory.visible:
-		inventory.call("_refresh")
+	if id.is_empty():
+		for index in 2:
+			if SurvivalData.item(combat_loadout.slots[index]).has("shield"):
+				combat_loadout.clear_slot(index)
+	elif not local_dead:
+		var index: int = combat_loadout.slots.find(id)
+		if index < 0:
+			index = combat_loadout.slots.find("")
+		if index < 0:
+			index = 1
+		combat_loadout.assign(index, id, inv)
+	_apply_combat_loadout()
 
 ## Acende/apaga a tocha da mão (só com uma tocha na mochila).
 func set_torch(on: bool) -> void:
@@ -919,6 +930,75 @@ func _on_place(item: String) -> void:
 	inventory.call("close")
 	building_ctl.call("pick_bench", item)
 
+## Os dois espaços incluem o escudo; guardar não remove itens da mochila.
+func _on_combat_slot_requested(index: int, item: String) -> void:
+	if local_dead or not combat_loadout.assign(index, item, inv):
+		return
+	_apply_combat_loadout(item)
+
+func _on_combat_slot_cleared(index: int) -> void:
+	combat_loadout.clear_slot(index)
+	_apply_combat_loadout()
+
+func _select_combat_slot(index: int) -> void:
+	if local_dead or index < 0 or index >= 2:
+		return
+	var item: String = combat_loadout.slots[index]
+	if not item.is_empty() and not SurvivalData.item(item).has("shield"):
+		_activate_combat_item(item)
+	_update_bars()
+
+func _activate_combat_item(item: String) -> void:
+	var weapon_id := SurvivalData.weapon_of(item)
+	if not weapon_id.is_empty():
+		player.set("melee_weapon", "")
+		player.call("_equip_weapon", weapon_id)
+		if weapon_id != "bow" and bool(player.get("weapon_holstered")):
+			player.call("_toggle_weapon_holster")
+	elif SurvivalData.item(item).has("melee") and player.get("melee_weapon") != item:
+		player.call("select_melee", item)
+
+func _apply_combat_loadout(activate: String = "") -> void:
+	shield_in_arm = combat_loadout.shield() if not local_dead else ""
+	if not shield_in_arm.is_empty() and torch_in_hand:
+		set_torch(false)
+	player.call("set_shield", shield_in_arm)
+	var order: Array[String] = []
+	var allowed: Array[String] = []
+	var first_weapon := ""
+	for item in combat_loadout.slots:
+		if item.is_empty() or SurvivalData.item(item).has("shield"):
+			continue
+		if first_weapon.is_empty():
+			first_weapon = item
+		var weapon_id := SurvivalData.weapon_of(item)
+		order.append(weapon_id if not weapon_id.is_empty() else item)
+		if not weapon_id.is_empty():
+			allowed.append(weapon_id)
+	player.set("slot_order", order)
+	player.set("combat_slots", combat_loadout.slots.duplicate())
+	player.set("combat_allowed_weapons", allowed)
+	var melee := str(player.get("melee_weapon"))
+	var current := str(player.get("current_weapon"))
+	var active_allowed: bool = (not melee.is_empty() and melee in combat_loadout.slots) or (melee.is_empty() and current in allowed)
+	if not melee.is_empty() and melee not in combat_loadout.slots:
+		player.set("melee_weapon", "")
+	if not local_dead:
+		if not activate.is_empty() and not SurvivalData.item(activate).has("shield"):
+			_activate_combat_item(activate)
+		elif not active_allowed and not first_weapon.is_empty():
+			_activate_combat_item(first_weapon)
+		elif first_weapon.is_empty():
+			if player.call("has_bow"):
+				player.get("bow_controller").call("unequip")
+			if not bool(player.get("weapon_holstered")):
+				player.call("_toggle_weapon_holster")
+	inventory.set("combat_slots", combat_loadout.slots.duplicate())
+	inventory.set("shield_on", shield_in_arm)
+	if inventory.visible:
+		inventory.call("_refresh")
+	_update_bars()
+
 func _on_use(item: String) -> void:
 	var entry := SurvivalData.item(item)
 	if item == "torch":
@@ -927,7 +1007,7 @@ func _on_use(item: String) -> void:
 		return
 	if entry.has("shield"):
 		set_shield("" if shield_in_arm == item else item)
-		_toast(("%s NO BRAÇO — FIXA LEVANTA A GUARDA" % SurvivalData.item_name(item).to_upper()) if not shield_in_arm.is_empty() else "ESCUDO GUARDADO")
+		_toast(("%s NO BRAÇO — SEGURE O BOTÃO DIREITO PARA DEFENDER" % SurvivalData.item_name(item).to_upper()) if not shield_in_arm.is_empty() else "ESCUDO GUARDADO")
 		return
 	if item == "repair_kit":
 		var car := str(driving_ctl.call("repairable_near", player.global_position))
@@ -1469,6 +1549,8 @@ func _build_ui() -> void:
 	inventory.connect("unequip_requested", _on_unequip)
 	inventory.connect("store_requested", func(k, item, amount): Net.send({"t": "store", "k": k, "item": item, "n": amount, "op": inventory.call("operation_token")}))
 	inventory.connect("place_requested", _on_place)
+	inventory.connect("combat_slot_requested", _on_combat_slot_requested)
+	inventory.connect("combat_slot_cleared", _on_combat_slot_cleared)
 	manual = ManualUI.new()
 	ui.add_child(manual)
 	manual.connect("craft_requested", _on_craft)
@@ -1513,7 +1595,8 @@ func _update_bars() -> void:
 	bars["weight"].value = minf(carried, carry_cap)
 	if inventory != null:
 		var owned: Dictionary = player.get("owned_weapons")
-		var weapon_name := "" if owned.is_empty() or bool(player.get("weapon_holstered")) else str(WeaponData.stats(str(player.get("current_weapon")))["name"]).capitalize()
+		var melee := str(player.get("melee_weapon"))
+		var weapon_name := SurvivalData.item_name(melee) if not melee.is_empty() else ("Arco" if player.call("has_bow") else ("" if owned.is_empty() or bool(player.get("weapon_holstered")) else str(WeaponData.stats(str(player.get("current_weapon")))["name"]).capitalize()))
 		inventory.call("set_status", my_hp, hunger, thirst, weapon_name)
 
 func _show_death(title: String, body: String, can_respawn: bool) -> void:

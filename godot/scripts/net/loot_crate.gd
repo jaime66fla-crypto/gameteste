@@ -5,6 +5,7 @@ extends StaticBody3D
 const WeaponData = preload("res://scripts/weapon_data.gd")
 const HitboxScript = preload("res://scripts/net/hitbox.gd")
 const SIZE := Vector3(0.62, 0.38, 0.44)
+const OPENED_VISIBLE_SECONDS := 10.0
 
 var crate_id := ""
 var items: Dictionary = {} # weapon id -> reserve ammo
@@ -18,6 +19,7 @@ var opened := false
 var label: Label3D
 var lid: Node3D
 var collectible_glow: MeshInstance3D
+var _opened_cleanup: Timer
 
 func setup(data: Dictionary) -> void:
 	crate_id = str(data.get("id", ""))
@@ -56,6 +58,12 @@ func _ready() -> void:
 	collectible_glow = preload("res://scripts/survival/collectible_glow.gd").make_marker(Vector3(0, SIZE.y + 0.35, 0))
 	collectible_glow.visible = not opened
 	add_child(collectible_glow)
+	_opened_cleanup = Timer.new()
+	_opened_cleanup.name = "OpenedCleanup"
+	_opened_cleanup.one_shot = true
+	_opened_cleanup.wait_time = OPENED_VISIBLE_SECONDS
+	_opened_cleanup.timeout.connect(_hide_opened)
+	add_child(_opened_cleanup)
 	_settle()
 
 ## Olive military case with dark straps and a brass (or red, when dropped) latch.
@@ -120,14 +128,26 @@ func mark_opened() -> void:
 	if opened:
 		return
 	opened = true
+	_opened_cleanup.start()
 	if collectible_glow != null:
 		collectible_glow.hide()
 	label.visible = false
 	var tween := create_tween()
 	tween.tween_property(lid, "rotation:x", -1.9, 0.35).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 
+## Mantém a referência do controlador válida para o reabastecimento do servidor.
+func _hide_opened() -> void:
+	if not opened:
+		return
+	hide()
+	collision_layer = 0
+
 ## Mata-mata: the server refilled this crate (new contents, lid closes again).
 func refill(data: Dictionary) -> void:
+	if _opened_cleanup != null:
+		_opened_cleanup.stop()
+	show()
+	collision_layer = HitboxScript.LAYER_WORLD
 	items = data.get("items", {})
 	nades = int(data.get("nades", 0))
 	opened = false

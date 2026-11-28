@@ -101,6 +101,10 @@ var owned_weapons: Dictionary = {}
 ## Online loot: keys 1-5 follow pickup order (first weapon found is 1, the next 2...).
 ## Na Sobrevivência as armas brancas entram na mesma fila (melee_slots).
 var slot_order: Array[String] = []
+## Sobrevivência: dois espaços, contando o escudo; controlador resolve a seleção.
+var combat_slot_handler: Callable
+var combat_slots: Array[String] = ["", ""]
+var combat_allowed_weapons: Array[String] = []
 ## Armas brancas que ocupam um slot: id do item -> nome mostrado.
 var melee_slots: Dictionary = {}
 ## Set by the online match: returns true when E was used to open a crate.
@@ -193,7 +197,7 @@ const WEAPON_READY_HOLD := 1.6
 var _weapon_ready_left := 0.0
 var weapon_holstered := false
 ## Escudo no braço esquerdo (item da sobrevivência): id do item ("" = sem escudo)
-## e a guarda alta, que liga/desliga no botão FIXA (ação "shield").
+## e a guarda alta, mantida enquanto o botão de defesa está pressionado.
 var shield_id := ""
 var shield_raised := false
 const SHIELD_GUARD_SPEED := 2.5 # em guarda: anda, não corre
@@ -476,7 +480,20 @@ func set_shield(id: String) -> void:
         shield_raised = false
     shield_id = id
 
-## Botão FIXA: levanta / abaixa a guarda do escudo.
+## Compatibilidade com ferramentas de prévia; a entrada do jogador usa guarda mantida.
+## Segurar a ação de defesa levanta o escudo; menus e ações incompatíveis abaixam.
+func update_shield_guard() -> void:
+    var held := InputMap.has_action("shield") and Input.is_action_pressed("shield")
+    var available := not shield_id.is_empty() and not fishing_active and not swimming and not prone and not climbing and not grenade_aiming and channel_left <= 0.0
+    var controls_active := PointerMode.is_captured() and not (ui_blocking.is_valid() and bool(ui_blocking.call()))
+    if held and available and controls_active and has_bow():
+        bow_controller.call("unequip") # libera as duas mãos do arco antes de bloquear
+    if held and available and controls_active and not melee_weapon.is_empty() and is_instance_valid(humanoid_avatar) and humanoid_avatar.has_method("tool_family"):
+        if humanoid_avatar.call("tool_family", melee_weapon) == "spear":
+            melee_weapon = "" # lança usa as duas mãos: guarda a lança para defender
+    shield_raised = held and available and controls_active and not has_bow()
+
+## Compatibilidade: não é mais chamado pela entrada do mouse.
 func toggle_shield_guard() -> void:
     if shield_id.is_empty() or swimming or prone or climbing or has_bow():
         shield_raised = false
@@ -500,10 +517,6 @@ func _unhandled_input(event: InputEvent) -> void:
             if PointerMode.is_captured() and not (ui_blocking.is_valid() and bool(ui_blocking.call())):
                 swap_shoulder()
             return
-        if event.is_action("shield"):
-            if PointerMode.is_captured() and not (ui_blocking.is_valid() and bool(ui_blocking.call())):
-                toggle_shield_guard()
-            return
         if climbing and (event.is_action("grenade") or event.is_action("interact") or event.is_action("heal")):
             return # mãos ocupadas na escalada
         if aiming and (event.is_action("lean_left") or event.is_action("lean_right")):
@@ -523,6 +536,12 @@ func _unhandled_input(event: InputEvent) -> void:
                 heal_handler.call()
             return
         if event.is_action("holster"):
+            if combat_slot_handler.is_valid():
+                if not melee_weapon.is_empty():
+                    melee_weapon = "" # H guarda a arma branca, sem sacar uma arma da mochila
+                    return
+                if current_weapon not in combat_allowed_weapons:
+                    return # itens não equipados não podem ser sacados por H
             if has_bow():
                 bow_controller.call("unequip")
                 return
@@ -534,6 +553,12 @@ func _unhandled_input(event: InputEvent) -> void:
             elif not melee_weapon.is_empty():
                 melee_weapon = "" # só arma branca: H guarda e fica de mãos vazias
             return
+        if combat_slot_handler.is_valid():
+            for index in 6:
+                if event.is_action("weapon_%d" % (index + 1)):
+                    if PointerMode.is_captured() and not (ui_blocking.is_valid() and bool(ui_blocking.call())):
+                        combat_slot_handler.call(index)
+                    return
         var slots := ["rifle", "sniper", "pistol", "shotgun", "smg", "bow"]
         for index in slots.size():
             if not event.is_action("weapon_%d" % (index + 1)):
@@ -634,7 +659,8 @@ func _update_crouch(delta: float) -> void:
 
 func _physics_process(delta: float) -> void:
     var movement_locked := channel_left > 0.0 and channel_locks_movement
-    aiming = not fishing_active and bool(bow_controller.get("draw").drawing) if has_bow() else (not fishing_active and has_sights() and Input.is_action_pressed("aim"))
+    update_shield_guard()
+    aiming = not fishing_active and bool(bow_controller.get("draw").drawing) if has_bow() else (not fishing_active and shield_id.is_empty() and has_sights() and Input.is_action_pressed("aim"))
     if movement_locked:
         stance_changed = false
     else:
@@ -1921,7 +1947,7 @@ func action_progress() -> Dictionary:
 func status_text() -> String:
     if has_bow():
         return "ARCO RECURVO | Segure o botão esquerdo para mirar; solte para disparar | TENSÃO: %d%%" % roundi(float(bow_controller.get("draw").charge) * 100.0)
-    if loadout_limited and owned_weapons.is_empty():
+    if loadout_limited and owned_weapons.is_empty() and not combat_slot_handler.is_valid():
         return "SEM ARMA\nAche uma caixa e aperte E"
     var state :="ARMA GUARDADA (H: SACAR)" if weapon_holstered else ("MIRANDO" if aiming else "LIVRE (H: GUARDAR)" )
     if prone:
@@ -1937,7 +1963,15 @@ func status_text() -> String:
     if loadout_limited:
         # Pickup-order slots, e.g. "[1] PISTOLA  2 FUZIL" (current one in brackets).
         var slots: Array[String] = []
-        for i in slot_order.size():
-            slots.append(("[%d] %s" if slot_in_hand(slot_order[i]) else "%d %s") % [i + 1, slot_label(slot_order[i])])
+        if combat_slot_handler.is_valid():
+            var survival_data = load("res://scripts/survival/survival_data.gd")
+            for i in combat_slots.size():
+                var id := combat_slots[i]
+                slots.append("%d %s" % [i + 1, survival_data.item_name(id) if not id.is_empty() else "VAZIO"])
+            if not shield_id.is_empty():
+                slots.append("DEFENDENDO" if shield_raised else "BOTÃO DIREITO: DEFENDER")
+        else:
+            for i in slot_order.size():
+                slots.append(("[%d] %s" if slot_in_hand(slot_order[i]) else "%d %s") % [i + 1, slot_label(slot_order[i])])
         notice += "\n" + "  ".join(slots)
     return "PERSONAGEM: %s%s\n" % [character_name, notice] + "ARMA: %s  %s/%s +%s  |  TIROS: %s  |  %s" % [stats["name"], ammo, stats["mag"], reserve_ammo[current_weapon], shots, "RECARREGANDO" if reloading else state]

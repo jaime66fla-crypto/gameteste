@@ -49,8 +49,8 @@
     "iron_helmet":   {"name": "Capacete de ferro",    "weight": 1.5,  "cat": "armor",    "armor": 0.25, "slot": "head"},
     "iron_vest":     {"name": "Colete de placas",     "weight": 4.0,  "cat": "armor",    "armor": 0.3,  "slot": "chest"},
     "torch":         {"name": "Tocha",                "weight": 0.5,  "cat": "gear",     "desc": "Acenda na mão para ver de noite, ou finque no chão / prenda na parede para iluminar a área"},
-    "wood_shield":   {"name": "Escudo de madeira",    "weight": 3.0,  "cat": "gear",     "shield": 0.6, "desc": "No braço esquerdo, com a arma na mão direita. FIXA levanta a guarda: segura tiros, mordidas e golpes de frente (−60%)"},
-    "tactical_shield": {"name": "Escudo tático",      "weight": 6.5,  "cat": "gear",     "shield": 0.85, "desc": "Escudo balístico com visor, no braço esquerdo. FIXA levanta a guarda: segura tiros e golpes de frente (−85%). Pesado: em guarda só anda"},
+    "wood_shield":   {"name": "Escudo de madeira",    "weight": 3.0,  "cat": "gear",     "shield": 0.6, "desc": "No braço esquerdo, com a arma na mão direita. Segure o botão direito para levantar a guarda: segura tiros, mordidas e golpes de frente (−60%)"},
+    "tactical_shield": {"name": "Escudo tático",      "weight": 6.5,  "cat": "gear",     "shield": 0.85, "desc": "Escudo balístico com visor, no braço esquerdo. Segure o botão direito para levantar a guarda: segura tiros e golpes de frente (−85%). Pesado: em guarda só anda"},
 
     "bow":           {"name": "Arco",                 "weight": 0.8,  "cat": "weapon",   "weapon": "bow", "ammo": "stone_arrow", "desc": "Arma de longe, silenciosa"},
     "stone_arrow":   {"name": "Flecha de pedra",      "weight": 0.05, "cat": "ammo"},

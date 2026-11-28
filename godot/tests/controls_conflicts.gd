@@ -30,5 +30,5 @@ func _check_conflicts(context: String) -> void:
 		for j in range(i + 1, Controls.ACTIONS.size()):
 			var a: String = Controls.ACTIONS[i][0]
 			var b: String = Controls.ACTIONS[j][0]
-			var allowed := [a, b] in [["lean_right", "interact"], ["reload", "build_rotate"]]
+			var allowed := [a, b] in [["lean_right", "interact"], ["reload", "build_rotate"], ["aim", "shield"]]
 			_check(Controls.binding(a) != Controls.binding(b) or allowed, "%s: %s conflicts with %s" % [context, a, b])

@@ -21,6 +21,11 @@ signal craft_requested(recipe: String)
 signal equip_requested(item: String)
 signal unequip_requested(slot: String)
 signal store_requested(container_id: String, item: String, amount: int)
+signal combat_slot_requested(index: int, item: String)
+signal combat_slot_cleared(index: int)
+
+var combat_slots: Array = ["", ""]
+
 signal place_requested(item: String) # tocha: fincar no chão / prender na parede
 
 var torch_lit := false # tocha acesa na mão (muda o texto do botão)
@@ -33,10 +38,10 @@ const ARMOR_PART := {"head": "na cabeça", "chest": "no peito e quadril"}
 ## Filtros das receitas: [nome, categorias do item fabricado].
 const FILTERS := [["Tudo", []], ["Ferramentas", ["melee", "weapon"]], ["Cura", ["medical"]], ["Comida", ["food", "drink"]], ["Equip.", ["gear", "armor"]], ["Material", ["material", "ammo", "fuel"]]]
 const MIN_SLOTS := 24
-const SLOT := 64.0
+const SLOT := 56.0
 # Paleta do menu principal (scripts/ui/ui_theme.gd).
 const UiTheme = preload("res://scripts/ui/ui_theme.gd")
-const BG := Color(0.035, 0.05, 0.06, 0.97)
+const BG := Color(0.045, 0.048, 0.046, 0.98)
 const PANEL := Color(1, 1, 1, 0.03)
 const LINE := UiTheme.LINE
 const TEXT := UiTheme.TEXT
@@ -64,6 +69,12 @@ var _tab := 0 # 0 = recipiente (chão/baú), 1 = fabricar
 var _selected := ""
 var _filter := 0
 var _only_ready := false
+var _bag_query := ""
+var _bag_sort := 0
+var _recipe_query := ""
+var _selected_recipe := ""
+var _recipe_detail: PanelContainer
+var _portrait: Control
 
 const InventoryLayout = preload("res://scripts/survival/inventory_layout.gd")
 var _layout = InventoryLayout.new()
@@ -79,7 +90,7 @@ var _weight_bar: ProgressBar
 var _weight_label: Label
 var _status_box: VBoxContainer
 var _equip_box: VBoxContainer
-var _grid: HFlowContainer
+var _grid: GridContainer
 var _bag_title: Label
 var _detail: PanelContainer
 var _side: VBoxContainer
@@ -268,18 +279,21 @@ func _ready() -> void:
 	margin.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for side in ["left", "right", "top", "bottom"]:
 		margin.add_theme_constant_override("margin_" + side, 28)
-	var center := CenterContainer.new()
+	var center := Control.new()
+	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	margin.add_child(center)
 	_panel = PanelContainer.new()
 	_panel.add_theme_stylebox_override("panel", UiTheme.card(20, BG))
 	center.add_child(_panel)
+	_panel.minimum_size_changed.connect(func(): _fit.call_deferred())
 	var root := VBoxContainer.new()
-	root.add_theme_constant_override("separation", 14)
+	root.add_theme_constant_override("separation", 10)
 	_panel.add_child(root)
 	root.add_child(_build_header())
 	var body := HBoxContainer.new()
-	body.add_theme_constant_override("separation", 14)
+	body.add_theme_constant_override("separation", 12)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root.add_child(body)
 	body.add_child(_build_left())
@@ -295,7 +309,16 @@ func _ready() -> void:
 ## Tamanho do painel: até 1200 x 660, sempre dentro da tela (com margem).
 func _fit() -> void:
 	var screen := get_viewport_rect().size
-	_panel.custom_minimum_size = Vector2(minf(1200.0, screen.x - 56.0), minf(660.0, screen.y - 56.0))
+	_panel.custom_minimum_size = Vector2(1200, 660)
+	_panel.size = _panel.custom_minimum_size
+	var factor := minf(1.0, minf((screen.x - 56.0) / 1200.0, (screen.y - 56.0) / 660.0))
+	_panel.scale = Vector2.ONE * maxf(0.35, factor)
+	_panel.position = (screen - Vector2(56, 56) - _panel.size * _panel.scale) * 0.5
+
+func _process(_delta: float) -> void:
+	# Flow and wrapped text settle their minimums after a container layout pass.
+	if visible and _panel.size != Vector2(1200, 660):
+		_fit()
 
 func _build_header() -> Control:
 	var row := HBoxContainer.new()
@@ -343,16 +366,26 @@ func _column(min_width: float, ratio: float) -> VBoxContainer:
 	return column
 
 func _build_left() -> Control:
-	var column := _column(230, 0.72)
+	var column := _column(246, 0.80)
 	column.add_child(_section("Personagem"))
 	_status_box = VBoxContainer.new()
 	_status_box.add_theme_constant_override("separation", 8)
 	column.add_child(_status_box)
 	column.add_child(_divider())
-	column.add_child(_section("Equipado"))
+	column.add_child(_section("Equipamento"))
+	var equipment := HBoxContainer.new()
+	equipment.custom_minimum_size.y = 218
+	column.add_child(equipment)
+	_portrait = preload("res://scripts/survival/inventory_portrait.gd").new()
+	_portrait.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	equipment.add_child(_portrait)
 	_equip_box = VBoxContainer.new()
 	_equip_box.add_theme_constant_override("separation", 8)
-	column.add_child(_equip_box)
+	equipment.add_child(_equip_box)
+	_equip_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var combat := VBoxContainer.new()
+	combat.name = "CombatEquipment"
+	column.add_child(combat)
 	return column.get_parent()
 
 func _divider() -> Control:
@@ -362,14 +395,32 @@ func _divider() -> Control:
 	return line
 
 func _build_middle() -> Control:
-	var column := _column(380, 1.35)
+	var column := _column(350, 1.25)
 	_bag_title = _section("Mochila")
 	column.add_child(_bag_title)
+	var toolbar := HBoxContainer.new()
+	column.add_child(toolbar)
+	var search := _search("Buscar item…")
+	search.name = "InventorySearch"
+	search.text_changed.connect(func(value):
+		_bag_query = value
+		_refresh_grid())
+	toolbar.add_child(search)
+	var sort := OptionButton.new()
+	sort.name = "InventorySort"
+	for title in ["Posição", "Nome", "Categoria"]: sort.add_item(title)
+	sort.add_theme_font_size_override("font_size", 11)
+	sort.tooltip_text = "Ordena a visualização; suas pilhas e posições ficam salvas"
+	sort.item_selected.connect(func(index):
+		_bag_sort = index
+		_refresh_grid())
+	toolbar.add_child(sort)
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	column.add_child(scroll)
-	_grid = HFlowContainer.new()
+	_grid = GridContainer.new()
+	_grid.columns = 6
 	_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_grid.add_theme_constant_override("h_separation", 6)
 	_grid.add_theme_constant_override("v_separation", 6)
@@ -381,7 +432,8 @@ func _build_middle() -> Control:
 	return column.get_parent()
 
 func _build_right() -> Control:
-	var column := _column(360, 1.15)
+	var column := _column(350, 1.15)
+	column.add_child(_section("Fabricação"))
 	var tabs := HBoxContainer.new()
 	tabs.add_theme_constant_override("separation", 6)
 	column.add_child(tabs)
@@ -399,10 +451,19 @@ func _build_right() -> Control:
 	tabs.add_child(_tab_box)
 	_side_head = VBoxContainer.new()
 	_side_head.add_theme_constant_override("separation", 6)
+	var search := _search("Buscar receita…")
+	search.name = "RecipeSearch"
+	search.text_changed.connect(func(value):
+		_recipe_query = value
+		if _tab == 1: _refresh_side())
+	column.add_child(search)
 	column.add_child(_side_head)
 	var scroll := _scroll()
 	column.add_child(scroll[0])
 	_side = scroll[1]
+	_recipe_detail = PanelContainer.new()
+	_recipe_detail.add_theme_stylebox_override("panel", _style(Color(0.11, 0.10, 0.075), 6, Color(ACCENT, 0.6), 10))
+	column.add_child(_recipe_detail)
 	return column.get_parent()
 
 # ------------------------------------------------------------------- API ---
@@ -478,7 +539,7 @@ static func _describe(id: String) -> String:
 			continue # explicada em "desc"
 		parts.append("%s %+d" % [{"hp": "Vida", "hunger": "Fome", "thirst": "Sede"}.get(key, key), int(use[key])])
 	if entry.has("desc"):
-		parts.append(str(entry["desc"]))
+		parts.append(str(entry["desc"]).replace("FIXA levanta a guarda", "Segure o botão direito para defender"))
 	if entry.has("melee"):
 		parts.append("Dano %d" % int(entry["melee"]) + ("  •  alcance longo" if entry.has("reach") else ""))
 	if entry.has("tool"):
@@ -495,6 +556,7 @@ static func _describe(id: String) -> String:
 
 func _clear(box: Node) -> void:
 	for child in box.get_children():
+		box.remove_child(child)
 		child.queue_free()
 
 func _refresh() -> void:
@@ -539,21 +601,38 @@ func _refresh_left() -> void:
 		UiTheme.bar(bar, spec[2], 6)
 		block.add_child(bar)
 		_status_box.add_child(block)
-	if not head.is_empty() or _catalog_has("slot", "head"):
-		_equip_box.add_child(_slot_row("Cabeça", "head", head, "Sem capacete"))
-	if not chest.is_empty() or _catalog_has("slot", "chest"):
-		_equip_box.add_child(_slot_row("Peito", "chest", chest, "Sem colete"))
-	_equip_box.add_child(_slot_row("Costas", "back", back, "Só bolsos (%d kg)" % int(SurvivalData.catalog().get("carry_base", 10))))
-	var best: Array = SurvivalData.best_melee(inv)
-	var tool_text := "Soco  ·  %d" % int(best[1]) if str(best[0]).is_empty() else "%s  ·  %d" % [SurvivalData.item_name(str(best[0])), int(best[1])]
-	_equip_box.add_child(_info_row("Melhor golpe (Q)  ·  dano",str(best[0]), tool_text))
-	if not weapon.is_empty() or _catalog_has("weapon", ""):
-		var weapon_row := _info_row("Arma na mão", "", weapon if not weapon.is_empty() else "Nenhuma")
-		if not weapon.is_empty():
+	for spec in [["Cabeça", "head", head, "Sem capacete"], ["Peito", "chest", chest, "Sem colete"], ["Costas", "back", back, "Sem mochila"]]:
+		_equip_box.add_child(_compact_equipment(spec[0], spec[1], spec[2], spec[3]))
+	var combat := find_child("CombatEquipment", true, false)
+	_clear(combat)
+	combat.add_child(_section("Combate  ·  2 espaços"))
+	for index in 2:
+		var item_id := str(combat_slots[index]) if index < combat_slots.size() else ""
+		var row := _info_row("Espaço %d" % (index + 1), item_id, SurvivalData.item_name(item_id) if not item_id.is_empty() else "Arma ou escudo")
+		row.name = "CombatSlot%d" % (index + 1)
+		if not item_id.is_empty():
 			var off := _button("Tirar")
-			off.pressed.connect(func(): unequip_requested.emit("weapon"))
-			weapon_row.add_child(off)
-		_equip_box.add_child(weapon_row)
+			off.pressed.connect(func(): combat_slot_cleared.emit(index))
+			row.add_child(off)
+		combat.add_child(row)
+	combat.add_child(_label("Na mão: " + (weapon if not weapon.is_empty() else "Sem arma"), 11, ACCENT))
+
+func _compact_equipment(title: String, slot: String, item_id: String, empty: String) -> Control:
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 2)
+	var tile := _tile(item_id, 1, 40)
+	tile.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	box.add_child(tile)
+	box.add_child(_label(title, 10, MUTED))
+	if not item_id.is_empty():
+		var off := _button("Tirar")
+		off.tooltip_text = SurvivalData.item_name(item_id)
+		off.pressed.connect(func(): unequip_requested.emit(slot))
+		box.add_child(off)
+	else:
+		tile.tooltip_text = empty
+		box.add_child(_label(empty, 9, FAINT))
+	return box
 
 ## Linha de um espaço do corpo: quadrado com o item, nome/efeito e "Tirar".
 func _slot_row(title: String, slot: String, item_id: String, empty_text: String) -> Control:
@@ -604,7 +683,7 @@ func _refresh_grid() -> void:
 	for id in inv:
 		count += int(inv[id])
 	_bag_title.text = "MOCHILA   •   %d itens" % count
-	for i in _layout.slots.size():
+	for i in bag_visible_indices(_bag_query, _bag_sort):
 		var slot: Dictionary = _layout.slots[i]
 		var id := str(slot.get("item", ""))
 		var tile := _tile(id, int(slot.get("n", 0)))
@@ -621,6 +700,8 @@ func _refresh_grid() -> void:
 			_refresh_detail())
 		tile.double_clicked.connect(_primary)
 		_grid.add_child(tile)
+	if _grid.get_child_count() == 0:
+		_grid.add_child(_label("Nenhum item encontrado.", 13, MUTED))
 
 func _ask_amount(title: String, maximum: int, callback: Callable) -> void:
 	if maximum < 1:
@@ -721,6 +802,15 @@ func _primary(id: String) -> void:
 		use_requested.emit(id)
 	elif str(entry.get("slot", "")) in ["back", "head", "chest"]:
 		equip_requested.emit(id)
+	elif entry.has("weapon") or entry.has("melee"):
+		var index := combat_slots.find(id)
+		if index < 0: index = combat_slots.find("")
+		if index >= 0:
+			combat_slot_requested.emit(index, id)
+		else:
+			_selected = id
+			_refresh_grid()
+			_refresh_detail()
 
 func _refresh_detail() -> void:
 	for child in _detail.get_children():
@@ -748,8 +838,9 @@ func _refresh_detail() -> void:
 	var desc := _describe(id)
 	if not desc.is_empty():
 		text.add_child(_label(desc, 12, GOOD if entry.has("use") and int(entry["use"].get("hp", 0)) >= 0 else Color("#c9c4b4"), true))
-	var actions := HBoxContainer.new()
-	actions.add_theme_constant_override("separation", 6)
+	var actions := HFlowContainer.new()
+	actions.add_theme_constant_override("h_separation", 6)
+	actions.add_theme_constant_override("v_separation", 6)
 	text.add_child(actions)
 	if container_store and not container_id.is_empty():
 		var store := _button("Guardar…", true)
@@ -768,7 +859,7 @@ func _refresh_detail() -> void:
 		place.pressed.connect(func(): place_requested.emit(id))
 		actions.add_child(place)
 	if entry.has("shield"):
-		# Escudo: no braço esquerdo (arma na direita); FIXA levanta a guarda.
+		# Escudo: no braço esquerdo (arma na direita); Segure o botão direito para defender.
 		var arm := _button("Tirar do braço" if shield_on == id else "Pôr no braço", not container_store)
 		arm.pressed.connect(func(): use_requested.emit(id))
 		actions.add_child(arm)
@@ -780,6 +871,12 @@ func _refresh_detail() -> void:
 		var wear := _button("Vestir", true)
 		wear.pressed.connect(func(): equip_requested.emit(id))
 		actions.add_child(wear)
+	if entry.has("weapon") or entry.has("melee") or entry.has("shield"):
+		for index in 2:
+			var combat := _button("Equipar no %d" % (index + 1), true)
+			combat.name = "EquipCombat%d" % (index + 1)
+			combat.pressed.connect(func(): combat_slot_requested.emit(index, id))
+			actions.add_child(combat)
 	var drop := _button("Descartar…")
 	drop.pressed.connect(func(): _request_amount("drop", id, n))
 	actions.add_child(drop)
@@ -789,6 +886,8 @@ func _refresh_detail() -> void:
 func _refresh_side() -> void:
 	_clear(_side)
 	_clear(_side_head)
+	_clear(_recipe_detail)
+	_recipe_detail.visible = _tab == 1
 	for pair in [[_tab_craft, 1], [_tab_box, 0]]:
 		var on: bool = _tab == pair[1]
 		var b: Button = pair[0]
@@ -849,98 +948,155 @@ func set_crafting_context(stations: Dictionary, carried_weight: float, limit: fl
 func craft_error(recipe: Dictionary) -> String:
 	return SurvivalData.craft_error(recipe, inv, known, _stations, weight, cap)
 
+func _search(placeholder: String) -> LineEdit:
+	var field := LineEdit.new()
+	field.placeholder_text = placeholder
+	field.clear_button_enabled = true
+	field.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	field.custom_minimum_size = Vector2(70, 32)
+	field.add_theme_font_override("font", UiTheme.font(400))
+	field.add_theme_font_size_override("font_size", 12)
+	field.add_theme_stylebox_override("normal", _style(Color(1, 1, 1, 0.025), 5, LINE, 8))
+	field.add_theme_stylebox_override("focus", _style(Color(1, 1, 1, 0.04), 5, ACCENT, 8))
+	return field
+
+func bag_visible_indices(query: String = "", sorting: int = 0) -> Array:
+	var result: Array = []
+	var needle := query.strip_edges().to_lower()
+	for index in _layout.slots.size():
+		var id := str(_layout.slots[index].get("item", ""))
+		if needle.is_empty() or (not id.is_empty() and (SurvivalData.item_name(id).to_lower().contains(needle) or id.to_lower().contains(needle))):
+			result.append(index)
+	if sorting > 0:
+		result.sort_custom(func(a, b):
+			var aa := str(_layout.slots[a].get("item", ""))
+			var bb := str(_layout.slots[b].get("item", ""))
+			if aa.is_empty() != bb.is_empty(): return not aa.is_empty()
+			if sorting == 2:
+				var ac := CAT_ORDER.find(str(SurvivalData.item(aa).get("cat", "material")))
+				var bc := CAT_ORDER.find(str(SurvivalData.item(bb).get("cat", "material")))
+				if ac != bc: return ac < bc
+			var an := SurvivalData.item_name(aa).to_lower()
+			var bn := SurvivalData.item_name(bb).to_lower()
+			return a < b if an == bn else an < bn)
+	return result
+
+func recipe_matches(recipe: Dictionary, query: String = "") -> bool:
+	if bool(recipe.get("soon", false)): return false
+	if bool(recipe.get("page", false)) and not known.has(str(recipe.get("id", ""))): return false
+	var gives: Array = recipe.get("gives", [])
+	if gives.is_empty(): return false
+	var cat := str(SurvivalData.item(str(gives[0])).get("cat", "material"))
+	var cats: Array = FILTERS[_filter][1]
+	if not cats.is_empty() and not cats.has(cat): return false
+	if _only_ready and not craft_error(recipe).is_empty(): return false
+	var needle := query.strip_edges().to_lower()
+	return needle.is_empty() or str(recipe.get("name", "")).to_lower().contains(needle) or SurvivalData.item_name(str(gives[0])).to_lower().contains(needle)
+
 func _refresh_recipes() -> void:
-	# Filtros por categoria do que se fabrica + "só o que dá para fazer".
-	# Linhas fixas (HFlow guardava a altura de quando a janela era estreita e o painel passava da tela).
 	var chips := HBoxContainer.new()
-	chips.add_theme_constant_override("separation", 4)
+	chips.add_theme_constant_override("separation", 3)
 	_side_head.add_child(chips)
 	for index in FILTERS.size():
 		var chip := Button.new()
 		chip.text = FILTERS[index][0]
-		chip.focus_mode = Control.FOCUS_NONE
-
-		var on := index == _filter
-		UiTheme.tab(chip, on, 10)
-		var i: int = index
+		UiTheme.tab(chip, index == _filter, 10)
 		chip.pressed.connect(func():
-			_filter = i
+			_filter = index
 			_refresh_side())
 		chips.add_child(chip)
+	var summary := HBoxContainer.new()
+	_side_head.add_child(summary)
 	var only_box := CheckBox.new()
-	only_box.text = "Só o que dá"
-	only_box.focus_mode = Control.FOCUS_NONE
+	only_box.text = "Só o que posso fabricar"
 	only_box.button_pressed = _only_ready
 	only_box.add_theme_font_size_override("font_size", 11)
-	only_box.add_theme_color_override("font_color", MUTED)
 	only_box.toggled.connect(func(on):
 		_only_ready = on
 		_refresh_side())
-	_side_head.add_child(only_box)
-	var shown := 0
+	summary.add_child(only_box)
+	var matches: Array = []
+	var ready_count := 0
 	for recipe in SurvivalData.recipes():
-		if bool(recipe.get("soon", false)):
-			continue # ainda não existe: só no Manual (L)
-		if bool(recipe.get("page", false)) and not known.has(str(recipe["id"])):
-			continue # falta ler a página do manual
-		var gives: Array = recipe["gives"]
-		var cat := str(SurvivalData.item(str(gives[0])).get("cat", "material"))
-		var cats: Array = FILTERS[_filter][1]
-		if not cats.is_empty() and not cats.has(cat):
-			continue
-		var have_all := craft_error(recipe).is_empty()
-		if _only_ready and not have_all:
-			continue
-		_side.add_child(_recipe_card(recipe, have_all))
-		shown += 1
-	if shown == 0:
-		_side.add_child(_label("Nenhuma receita aqui ainda. Junte mais material.", 13, FAINT, true))
+		if recipe_matches(recipe, _recipe_query):
+			matches.append(recipe)
+			if craft_error(recipe).is_empty(): ready_count += 1
+	var count_label := _label("%d disponíveis" % ready_count, 11, ACCENT)
+	count_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	summary.add_child(count_label)
+	var selected: Dictionary = {}
+	for recipe in matches:
+		if str(recipe.id) == _selected_recipe: selected = recipe
+	if selected.is_empty() and not matches.is_empty():
+		selected = matches[0]
+		_selected_recipe = str(selected.id)
+	for recipe in matches:
+		_side.add_child(_recipe_card(recipe, craft_error(recipe).is_empty()))
+	if matches.is_empty():
+		_side.add_child(_label("Nenhuma receita encontrada. Ajuste a busca ou os filtros.", 13, MUTED, true))
+	else:
+		_build_recipe_detail(selected)
 
-## Receita: ícone do resultado, nome, ingredientes em ícone (verde tem, vermelho falta), Fabricar.
 func _recipe_card(recipe: Dictionary, have_all: bool) -> Control:
-	var gives: Array = recipe["gives"]
-	var out_id := str(gives[0])
+	var selected := str(recipe.id) == _selected_recipe
 	var card := PanelContainer.new()
-	card.add_theme_stylebox_override("panel", UiTheme.inset(8, have_all))
-	card.tooltip_text = "%s\n%s" % [str(recipe["name"]), _describe(out_id)]
+	card.add_theme_stylebox_override("panel", _style(Color(ACCENT, 0.09) if selected else Color(1, 1, 1, 0.025), 5, ACCENT if selected else LINE, 6))
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 10)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	card.add_child(row)
-	var icon := _tile(out_id, int(gives[1]), 46)
-	icon.dim = not have_all
+	var icon := _tile(str(recipe.gives[0]), int(recipe.gives[1]), 34)
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	row.add_child(icon)
-	var text := VBoxContainer.new()
-	text.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	text.add_theme_constant_override("separation", 3)
-	row.add_child(text)
-	text.add_child(_label(str(recipe["name"]), 14, TEXT if have_all else Color("#b9b5aa")))
-	var needs_row := HBoxContainer.new()
-	needs_row.add_theme_constant_override("separation", 8)
-	text.add_child(needs_row)
-	var needs: Dictionary = recipe["needs"]
-	for item in needs:
-		var have := int(inv.get(item, 0))
-		var need := int(needs[item])
-		var chip := HBoxContainer.new()
-		chip.add_theme_constant_override("separation", 2)
-		chip.tooltip_text = SurvivalData.item_name(str(item))
-		var small := _tile(str(item), 0, 24)
-		small.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		chip.add_child(small)
-		var amount := Label.new()
-		amount.text = "%d/%d" % [mini(have, 99), need]
-		amount.add_theme_font_size_override("font_size", 11)
-		amount.add_theme_color_override("font_color", GOOD if have >= need else BAD)
-		chip.add_child(amount)
-		needs_row.add_child(chip)
-	var station_note := SurvivalData.station_note(str(recipe.get("station", "")))
-	if not station_note.is_empty():
-		text.add_child(_label(station_note, 10, Color("#d9925a")))
-	var make := _button("Fabricar", true)
-	make.disabled = not have_all
-	make.tooltip_text = craft_error(recipe)
-	make.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	var rid := str(recipe["id"])
-	make.pressed.connect(func(): craft_requested.emit(rid))
-	row.add_child(make)
+	var choose := Button.new()
+	choose.text = str(recipe.name)
+	choose.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	choose.flat = true
+	choose.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	choose.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	choose.add_theme_font_override("font", UiTheme.font(500))
+	choose.add_theme_font_size_override("font_size", 12)
+	choose.tooltip_text = str(recipe.name) + "\n" + craft_error(recipe)
+	choose.pressed.connect(func():
+		_selected_recipe = str(recipe.id)
+		_refresh_side())
+	row.add_child(choose)
+	var state := _label("✓ Pronta" if have_all else "Falta", 10, GOOD if have_all else BAD)
+	state.custom_minimum_size.x = 48
+	state.size_flags_horizontal = Control.SIZE_SHRINK_END
+	state.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	state.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.add_child(state)
 	return card
+
+func _build_recipe_detail(recipe: Dictionary) -> void:
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", 6)
+	_recipe_detail.add_child(column)
+	column.add_child(_label(str(recipe.name).to_upper(), 15, TEXT, false, 700))
+	var content := HBoxContainer.new()
+	column.add_child(content)
+	content.add_child(_tile(str(recipe.gives[0]), int(recipe.gives[1]), 64))
+	var requirements := VBoxContainer.new()
+	requirements.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_child(requirements)
+	requirements.add_child(_section("Materiais necessários"))
+	for id in recipe.needs:
+		var have := int(inv.get(id, 0))
+		var need := int(recipe.needs[id])
+		requirements.add_child(_label("%s  ·  %d / %d" % [SurvivalData.item_name(id), have, need], 11, GOOD if have >= need else BAD))
+	var error := craft_error(recipe)
+	if not error.is_empty(): column.add_child(_label(error, 11, BAD, true))
+	else:
+		var station := SurvivalData.station_note(str(recipe.get("station", "")))
+		if not station.is_empty(): column.add_child(_label(station, 11, GOOD, true))
+	var row := HBoxContainer.new()
+	column.add_child(row)
+	row.add_child(_label("Produz %d por fabricação" % int(recipe.gives[1]), 11, MUTED))
+	var craft := _button("Fabricar", true)
+	craft.name = "CraftSelectedRecipe"
+	craft.disabled = not error.is_empty()
+	craft.tooltip_text = error
+	# One request per click: current protocol accepts one recipe, no batch quantity.
+	craft.pressed.connect(func():
+		if craft_error(recipe).is_empty(): craft_requested.emit(str(recipe.id)))
+	row.add_child(craft)

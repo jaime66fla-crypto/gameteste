@@ -266,7 +266,12 @@ func bind_weapon(model: Node3D) -> void:
 	bound_weapon = model
 	if bound_weapon != null:
 		bound_weapon.set_meta("weapon_id", weapon_id)
+		var hand := Grip._bone(skeleton, "RightHand")
+		if hand >= 0:
+			_firearm_last_wrist = skeleton.get_bone_global_pose(hand).origin
+			_firearm_last_wrist_valid = true
 		_update_weapon_mount()
+		_finish_firearm_contact(false, false)
 
 func set_armed(value: bool) -> void:
 	armed = value
@@ -519,7 +524,7 @@ func _stance_mount(w: float) -> void:
 ## Mãos na arma: a direita fecha no punho e a esquerda vai para o apoio do modelo
 ## (guarda-mão nas armas longas; na pistola, envolvendo a mão do gatilho). Se o
 ## braço de apoio não alcança, a arma recua para perto do corpo, como na montagem normal.
-func _stance_hands(w: float, carry_weight: float = 0.0) -> void:
+func _stance_hands(w: float, carry_weight: float = 0.0, fit_support: bool = true) -> void:
 	for side in ["Right", "Left"]:
 		var source := bound_weapon.get_node_or_null(side + "Grip") as Marker3D
 		var marker := weapon_mount.get_node_or_null(side + "Grip") as Marker3D
@@ -535,6 +540,8 @@ func _stance_hands(w: float, carry_weight: float = 0.0) -> void:
 	for iteration in range(10):
 		var moved := false
 		for side in sides:
+			if side == "Left" and not fit_support:
+				continue
 			var upper: int = Grip._bone(skeleton, side + "Arm")
 			var lower: int = Grip._bone(skeleton, side + "ForeArm")
 			var hand: int = Grip._bone(skeleton, side + "Hand")
@@ -550,18 +557,15 @@ func _stance_hands(w: float, carry_weight: float = 0.0) -> void:
 		if not moved:
 			break
 	for side in sides:
-		# Guarda a pose do braço para misturar com a das mãos na arma pelo peso da postura.
-		var saved := {}
-		if w < 0.999:
-			for bone in _arm_chain(side):
-				saved[bone] = skeleton.get_bone_pose_rotation(bone)
+		# O suporte ja mistura a postura; a palma permanece nele durante a transicao.
 		var ax := _stance_axes()
 		var carry_pole := Vector3.DOWN + (ax.x if side == "Right" else -ax.x) * 0.3
 		var pole := _stance_pole(side).lerp(carry_pole, carry_weight)
 		Grip._solve_to_target(skeleton, side, _stance_wrist(side), _stance_hand_basis(side), pole)
-		Grip._close_fingers(skeleton, side)
-		for bone in saved:
-			skeleton.set_bone_pose_rotation(bone, (saved[bone] as Quaternion).slerp(skeleton.get_bone_pose_rotation(bone), w))
+		if side == "Right":
+			_close_shield_fingers(Grip._bone(skeleton, "RightHand"), "Right", true)
+		else:
+			Grip._close_fingers(skeleton, side)
 
 ## Ossos de um braço (braço, antebraço, mão e dedos).
 func _arm_chain(side: String) -> Array[int]:
@@ -995,6 +999,7 @@ func _finish_pose() -> void:
 		return
 	if not work_action.is_empty():
 		_apply_work()
+		_finish_shield_melee_grip()
 		_apply_overlay()
 		_apply_shield()
 		_update_backpack()
@@ -1005,7 +1010,7 @@ func _finish_pose() -> void:
 		bound_weapon.visible = armed and not hands_busy
 	# Pistola baixa: primeiro os braços soltos (como sem arma), depois a arma
 	# vai para a mão direita onde ela ficou.
-	var carry := armed and (weapon_id == "pistol" or _stance > 0.001)
+	var carry := armed and (weapon_id == "pistol" or _stance > 0.001 or _shield_in_hand())
 	if not carry:
 		_update_weapon_mount()
 	# Correndo desarmado, o próprio clipe de corrida já balança os braços
@@ -1024,9 +1029,35 @@ func _finish_pose() -> void:
 		_apply_run_carry()
 	_apply_shield()
 	_apply_overlay()
+	_finish_firearm_contact(hands_busy)
 	_place_shield()
 	_update_backpack()
 
+var _firearm_last_wrist := Vector3.ZERO
+var _firearm_last_wrist_valid := false
+
+## O suporte troca de postura imediatamente; a mao leva a arma ate la.
+## Limita o deslocamento fisico e resolve as palmas no mesmo suporte movel.
+func _finish_firearm_contact(hands_busy: bool, advance: bool = true) -> void:
+	if hands_busy or not armed or not is_instance_valid(bound_weapon):
+		_firearm_last_wrist_valid = false
+		return
+	var hand := Grip._bone(skeleton, "RightHand")
+	if hand < 0:
+		return
+	if _stance > 0.001 or _shield_in_hand():
+		var desired := _stance_wrist("Right")
+		if _firearm_last_wrist_valid:
+			var next := _firearm_last_wrist.move_toward(desired, (3.0 * _last_delta if advance else 0.0))
+			weapon_mount.position += next - desired
+			if aim_active and aim_weight > 0.001:
+				_aim_mount()
+			# A mao de apoio alcanca o novo guarda-mao sem arrancar a arma do gatilho.
+			_stance_hands(1.0, 0.0, false)
+			if _shield_in_hand():
+				_close_shield_fingers(hand, "Right", true)
+	_firearm_last_wrist = skeleton.get_bone_global_pose(hand).origin
+	_firearm_last_wrist_valid = true
 # ------------------------------------------------------ dinâmica do corpo ---
 # Camada por cima do clipe que dá peso ao movimento:
 # - armado, nas curvas o tronco inclina para dentro (giro × velocidade);
@@ -1883,7 +1914,11 @@ func _apply_hold(chest: int, right_arm: int) -> void:
 ## perpendicular ao cabo vale) e o indicador aponta para a ponta da arma.
 const STAFF_GRIP_RADIUS := 0.035 # do eixo do cabo até a palma (raio da empunhadura + palma)
 
+var _work_right_grip := Vector3.ZERO
+
 func _grip_on_staff(side: String, grip_point: Vector3, axis: Vector3, fingers_dir: Vector3, pole: Vector3) -> void:
+	if side == "Right":
+		_work_right_grip = grip_point
 	var upper := Grip._bone(skeleton, side + "Arm")
 	var lower := Grip._bone(skeleton, side + "ForeArm")
 	var hand := Grip._bone(skeleton, side + "Hand")
@@ -1984,7 +2019,7 @@ func _apply_swing(chest: int, spine: int, right_arm: int) -> void:
 # --------------------------------------------------------------- escudo ---
 # Escudo no braço esquerdo (escudo tático / de madeira). Dois jeitos:
 # - carregando: braço solto ao lado do corpo, punho na mão, face para fora;
-# - em guarda (botão FIXA): antebraço na frente do peito, face para a frente
+# - em guarda (segurar botão de defesa): antebraço na frente do peito, face para a frente
 #   cobrindo do quadril aos olhos (no tático o visor fica na linha dos olhos).
 # A arma de fogo continua na mão direita (uma mão só). Some nadando, deitado,
 # com o arco, trabalhando com ferramenta ou numa ação que usa as duas mãos.
@@ -1998,7 +2033,7 @@ var _shield: Node3D
 var _shield_hand_offset := Transform3D.IDENTITY # escudo em relação à mão esquerda (após o IK)
 var _shield_posed := false
 
-## `id` vazio tira o escudo. `raised` = guarda alta (FIXA).
+## `id` vazio tira o escudo. `raised` = guarda alta enquanto segura o botão de defesa.
 func set_shield(id: String, raised: bool, blocking: bool = false) -> void:
 	if not ShieldModel.is_shield(id):
 		id = ""
@@ -2013,8 +2048,11 @@ func set_shield(id: String, raised: bool, blocking: bool = false) -> void:
 		_shield.queue_free()
 		_shield = null
 
+func _shield_work_compatible() -> bool:
+	return work_action.is_empty() or (work_action in ["hold", "swing"] and tool_family(work_tool) != "spear")
+
 func _shield_in_hand() -> bool:
-	return _shield != null and _shield.visible
+	return not shield_id.is_empty() and swim_weight <= 0.01 and prone_weight <= 0.5 and not bow_active and _shield_work_compatible() and _overlay_arm_weight() <= 0.3
 
 func _apply_shield() -> void:
 	_shield_posed = false
@@ -2023,7 +2061,7 @@ func _apply_shield() -> void:
 	if _shield == null:
 		_shield = ShieldModel.build(shield_id, shield_blocking)
 		skeleton.add_child(_shield)
-	var hidden := swim_weight > 0.01 or prone_weight > 0.5 or bow_active or not work_action.is_empty() or _overlay_arm_weight() > 0.3
+	var hidden := swim_weight > 0.01 or prone_weight > 0.5 or bow_active or not _shield_work_compatible() or _overlay_arm_weight() > 0.3
 	_shield.visible = not hidden
 	_set_shield_blocking(not hidden)
 	shield_weight = move_toward(shield_weight, 1.0 if shield_raised and not hidden else 0.0, _last_delta * SHIELD_RAISE_RATE)
@@ -2042,12 +2080,12 @@ func _apply_shield() -> void:
 	var torso := skeleton.get_bone_global_pose(chest).origin
 	var shoulder := skeleton.get_bone_global_pose(left_arm).origin
 	# Carregando: mão ao lado da coxa, escudo de pé com a face para fora.
-	var step := sin(Time.get_ticks_msec() * 0.0075) * 0.02 * _move_amount # balança com o passo
-	var carry_grip := shoulder + left * 0.08 - up * 0.46 + forward * (0.07 + step)
+	var step := sin(animation_player.current_animation_position * 7.5) * 0.02 * _move_amount # segue o passo
+	var carry_grip := shoulder + left * 0.06 - up * 0.57 + forward * (0.07 + step)
 	var carry_basis := _shield_frame(up, (left * 0.9 + forward * 0.3).normalized())
 	# Guarda: punho na frente do peito; o tático desce um pouco (visor nos olhos).
 	var drop := 0.14 if shield_id == "tactical_shield" else 0.06
-	var guard_grip := torso + left * 0.07 + forward * 0.29 - up * drop
+	var guard_grip := torso + left * 0.20 + forward * 0.36 - up * drop
 	var guard_basis := _shield_frame((up - forward * 0.06).normalized(), (forward + left * 0.12).normalized())
 	var w := _smooth(shield_weight)
 	var grip := carry_grip.lerp(guard_grip, w)
@@ -2055,14 +2093,112 @@ func _apply_shield() -> void:
 	# Indicador apontando para dentro (guarda) / para a frente (carregando).
 	var flip := 1.0 if guard_basis.x.dot(right) >= 0.0 else -1.0
 	var axis := basis.x * flip
-	var fingers := basis.z * 0.6 - basis.y * 0.8
-	var pole := (left * 0.35 - forward * 0.6).lerp(left * 0.5 - up * 0.7 - forward * 0.2, w)
-	_grip_on_staff("Left", grip, axis, fingers, pole)
+	# A antiga direcao fixa dos dedos dobrava o punho ate 90 graus na guarda.
+	# Cotovelo ao lado das costelas; dedos seguem o antebraco, nao a placa.
+	var pole := (left * 0.25 + forward * 0.12 - up * 0.7).lerp(left * 0.15 - up * 0.8, w) + forward * sin(w * PI) * 0.8
+	var fore := Grip._bone(skeleton, "LeftForeArm")
+	# Remove a torcao residual da animacao/pegada de duas maos.
+	for bone in [left_arm, fore, hand]:
+		skeleton.set_bone_pose_rotation(bone, skeleton.get_bone_rest(bone).basis.get_rotation_quaternion())
+	# Resolve somente o pulso; a orientacao da palma vem do antebraco depois.
+	# Evita a singularidade de uma pegada de cajado durante a troca de lado.
+	var wrist_target := grip - (grip - shoulder).normalized() * 0.10
+	_two_bone_ik(left_arm, fore, hand, wrist_target, pole)
+	var fingers := (skeleton.get_bone_global_pose(hand).origin - skeleton.get_bone_global_pose(fore).origin).normalized()
+	# Finaliza pelo antebraco real, sem uma segunda IK puxando o punho de volta.
+	# A placa acompanha a palma durante a subida em vez de exigir punho torcido.
+	axis = basis.x * flip - fingers * (basis.x * flip).dot(fingers)
+	if axis.length_squared() < 0.0001:
+		axis = basis.y.cross(fingers) * flip
+	axis = axis.normalized()
+	var middle := Grip._bone(skeleton, "LeftHandMiddle1")
+	var index := Grip._bone(skeleton, "LeftHandIndex1")
+	var pinky := Grip._bone(skeleton, "LeftHandPinky1")
+	var rest_fingers := skeleton.get_bone_rest(middle).origin.normalized()
+	var across := skeleton.get_bone_rest(index).origin - skeleton.get_bone_rest(pinky).origin
+	var hinge := (across - rest_fingers * across.dot(rest_fingers)).normalized()
+	var rest_frame := Basis(hinge, rest_fingers, hinge.cross(rest_fingers).normalized())
+	var hand_basis := Basis(axis, fingers, axis.cross(fingers).normalized()) * rest_frame.inverse()
+	Grip._set_global_rotation(skeleton, hand, hand_basis)
+	var face := (basis.z - axis * basis.z.dot(axis)).normalized()
+	basis = Basis(axis * flip, face.cross(axis * flip).normalized(), face)
+	_close_shield_fingers(hand)
+	# O cabo passa dentro da mao fechada, entre os nos e a ultima falange.
+	# O deslocamento de palma do cajado deixava o cabo acima do punho fechado.
+	var fingertip := Grip._bone(skeleton, "LeftHandMiddle3")
+	grip = (skeleton.get_bone_global_pose(middle).origin + skeleton.get_bone_global_pose(fingertip).origin) * 0.5
 	var shield_xform := Transform3D(basis, grip)
 	_shield_hand_offset = skeleton.get_bone_global_pose(hand).affine_inverse() * shield_xform
 	_shield.transform = shield_xform
 	_shield_posed = true
 
+## Com a outra mao no escudo, o cabo acompanha o punho alinhado ao antebraco.
+## Mantem o arco do golpe e o ponto segurado no cabo, sem torcer a mao para ele.
+func _finish_shield_melee_grip() -> void:
+	if not _shield_in_hand() or not is_instance_valid(_tool_node):
+		return
+	var hand := Grip._bone(skeleton, "RightHand")
+	var fore := Grip._bone(skeleton, "RightForeArm")
+	var middle := Grip._bone(skeleton, "RightHandMiddle1")
+	var index := Grip._bone(skeleton, "RightHandIndex1")
+	var pinky := Grip._bone(skeleton, "RightHandPinky1")
+	var wrist := skeleton.get_bone_global_pose(hand).origin
+	var fingers := (wrist - skeleton.get_bone_global_pose(fore).origin).normalized()
+	var old_axis := _tool_node.transform.basis.y.normalized()
+	var axis := old_axis - fingers * old_axis.dot(fingers)
+	if axis.length_squared() < 0.01:
+		axis = Vector3.UP - fingers * Vector3.UP.dot(fingers)
+	if axis.length_squared() < 0.0001:
+		axis = Vector3.RIGHT - fingers * Vector3.RIGHT.dot(fingers)
+	axis = axis.normalized()
+	var rest_fingers := skeleton.get_bone_rest(middle).origin.normalized()
+	var across := skeleton.get_bone_rest(index).origin - skeleton.get_bone_rest(pinky).origin
+	var hinge := (across - rest_fingers * across.dot(rest_fingers)).normalized()
+	var rest_frame := Basis(hinge, rest_fingers, hinge.cross(rest_fingers).normalized())
+	var basis := Basis(axis, fingers, axis.cross(fingers).normalized()) * rest_frame.inverse()
+	Grip._set_global_rotation(skeleton, hand, basis)
+	_close_shield_fingers(hand, "Right")
+	var grip := wrist + basis * skeleton.get_bone_rest(middle).origin + axis.cross(fingers).normalized() * STAFF_GRIP_RADIUS
+	var turn := Basis(Quaternion(old_axis, axis))
+	_tool_node.transform = Transform3D(turn * _tool_node.transform.basis, grip + turn * (_tool_node.position - _work_right_grip))
+
+## Cada falange possui seu proprio referencial local no rig importado.
+## Converte o eixo da palma para esse referencial e preserva a rotacao de rest.
+func _close_shield_fingers(hand: int, side: String = "Left", trigger: bool = false) -> void:
+	var finger_clip := "pistol_aim_neutral" if trigger else "idle_shield"
+	if ual_clips.has(finger_clip):
+		var data: Array = ual_clips[finger_clip]
+		var clip: Animation = data[0]
+		for track in data[1]:
+			var bone: int = track[1]
+			var suffix := String(skeleton.get_bone_name(bone)).trim_prefix(bone_prefix)
+			if track[2] == Animation.TYPE_ROTATION_3D and suffix.begins_with(side + "Hand") and suffix != side + "Hand":
+				skeleton.set_bone_pose_rotation(bone, clip.rotation_track_interpolate(track[0], 0.08))
+		return
+	var middle := Grip._bone(skeleton, side + "HandMiddle1")
+	var index := Grip._bone(skeleton, side + "HandIndex1")
+	var pinky := Grip._bone(skeleton, side + "HandPinky1")
+	var fingers := skeleton.get_bone_rest(middle).origin.normalized()
+	var across := skeleton.get_bone_rest(index).origin - skeleton.get_bone_rest(pinky).origin
+	var hinge := (across - fingers * across.dot(fingers)).normalized()
+	var hand_rest := skeleton.get_bone_global_rest(hand).basis.orthonormalized()
+	for finger in ["Index", "Middle", "Ring", "Pinky", "Thumb"]:
+		for segment in range(1, 4):
+			var bone := Grip._bone(skeleton, side + "Hand" + finger + str(segment))
+			if bone < 0:
+				continue
+			var rest := skeleton.get_bone_rest(bone).basis.orthonormalized()
+			var to_local := skeleton.get_bone_global_rest(bone).basis.orthonormalized().inverse() * hand_rest
+			var angle: float = [1.0, 1.15, 0.8][segment - 1]
+			if trigger and finger == "Index":
+				angle = [0.12, 0.35, 0.3][segment - 1]
+			var curl := Quaternion((to_local * hinge).normalized(), angle)
+			if finger == "Thumb":
+				angle = [0.35, 0.6, 0.5][segment - 1]
+				curl = Quaternion((to_local * hinge).normalized(), angle)
+				if segment == 1:
+					curl = Quaternion((to_local * hinge.cross(fingers)).normalized(), -0.75) * curl
+			skeleton.set_bone_pose_rotation(bone, (rest.get_rotation_quaternion() * curl).normalized())
 ## Depois das ações por cima (overlay): o escudo acompanha a mão de verdade.
 func _place_shield() -> void:
 	if not _shield_posed or _shield == null:
@@ -3129,6 +3265,19 @@ func _update_weapon_mount() -> void:
 		_reload_mount(is_pistol)
 		if not "Left" in grip_sides:
 			grip_sides.append("Left")
+	# Com escudo, usa a pegada anatomica calibrada da postura de tiro;
+	# a pegada antiga do fuzil girava o punho direito mais de 110 graus.
+	if _shield_in_hand() or _stance > 0.001:
+		var shoulder := skeleton.get_bone_global_pose(Grip._bone(skeleton, "RightArm")).origin
+		var outward := Vector3(signf(shoulder.x), 0, 0)
+		var front := _stance_axes().z
+		var wrist := shoulder + outward * 0.04 - Vector3.UP * 0.16 + front * 0.36
+		weapon_mount.position += wrist - _stance_wrist("Right")
+		if aim_weight > 0.001:
+			_aim_mount()
+		_stance_hands(1.0)
+		_close_shield_fingers(Grip._bone(skeleton, "RightHand"), "Right", true)
+		return
 	for side in grip_sides:
 		Grip.solve(skeleton, weapon_mount, side, true)
 	# Pistola: o corpo usa a locomoção sem arma, então o braço esquerdo já vem

@@ -24,7 +24,7 @@ const ACTIONS := [
 	["shoulder_swap", "Alternar lado da mira", "Combate", KEY_Q],
 	["lean_left", "Inclinar à esquerda (mirando)", "Combate", KEY_J],
 	["lean_right", "Inclinar à direita (mirando)", "Combate", KEY_E],
-	["shield", "Escudo: fixar / soltar a guarda (FIXA)", "Combate", -MOUSE_BUTTON_MIDDLE],
+	["shield", "Escudo: defender (segure)", "Combate", -MOUSE_BUTTON_RIGHT],
 	["weapon_1", "Arma 1", "Armas", KEY_1],
 	["weapon_2", "Arma 2", "Armas", KEY_2],
 	["weapon_3", "Arma 3", "Armas", KEY_3],
@@ -46,7 +46,7 @@ const ACTIONS := [
 ## Pares que podem dividir a mesma tecla (mirando, E inclina; sem mirar, interage;
 ## construindo, R gira a peça em vez de recarregar). O soco é o clique esquerdo
 ## de mãos vazias (ação "fire"), não tem tecla própria.
-const SHARED := [["lean_right", "interact"], ["build_rotate", "reload"]]
+const SHARED := [["lean_right", "interact"], ["build_rotate", "reload"], ["aim", "shield"]]
 ## Teclas que não podem ser usadas (abrem menus / ajuda).
 const RESERVED := [KEY_ESCAPE, KEY_F1]
 
@@ -81,6 +81,14 @@ static func load_and_apply(path: String = PATH) -> void:
 				if action != "shoulder_swap" and int(_bindings[action]) == KEY_Q:
 					_bindings["shoulder_swap"] = _unused_key(KEY_BRACKETLEFT, "shoulder_swap")
 					break
+	# Migra apenas o antigo padrão; remapeamentos personalizados permanecem.
+	if int(_bindings["shield"]) == -MOUSE_BUTTON_MIDDLE:
+		var target := -MOUSE_BUTTON_RIGHT
+		for action in _bindings:
+			if action not in ["aim", "shield"] and int(_bindings[action]) == target:
+				target = int(_bindings["aim"]) # acompanha a mira contextual sem sobrescrever tiro personalizado
+				break
+		_bindings["shield"] = target
 	apply()
 
 static func _unused_key(preferred: int, except_action: String) -> int:
@@ -195,7 +203,8 @@ static func key_name(code: int) -> String:
 ## Texto de ajuda (F1) com as teclas atuais.
 static func help_text() -> String:
 	var k := func(action: String) -> String: return key_name(binding(action))
-	return "%s%s%s%s mover  %s andar devagar  %s correr  %s agachar  %s pular  |  %s mirar (+%s/%s inclinar)  %s alternar lado da mira  %s atirar (sem arma: soco)  %s recarregar  %s guardar arma\n%s-%s armas  %s interagir  %s curar  %s granada (segure)  |  Sobrevivência: %s inventário  %s mapa  %s construir  |  ESC liberar o mouse  ·  Teclas em Configurações › Controles" % [
+	var text := "%s%s%s%s mover  %s andar devagar  %s correr  %s agachar  %s pular  |  %s mirar (+%s/%s inclinar)  %s alternar lado da mira  %s atirar (sem arma: soco)  %s recarregar  %s guardar arma\n%s-%s armas  %s interagir  %s curar  %s granada (segure)  |  Sobrevivência: %s inventário  %s mapa  %s construir  |  ESC liberar o mouse  ·  Teclas em Configurações › Controles" % [
 		k.call("move_forward"), k.call("move_left"), k.call("move_back"), k.call("move_right"), k.call("walk"), k.call("sprint"), k.call("crouch"), k.call("jump"),
 		k.call("aim"), k.call("lean_left"), k.call("lean_right"), k.call("shoulder_swap"), k.call("fire"), k.call("reload"), k.call("holster"),
 		k.call("weapon_1"), k.call("weapon_5"), k.call("interact"), k.call("heal"), k.call("grenade"), k.call("inventory"), k.call("map"), k.call("build")]
+	return text + "\nEscudo equipado: segure %s para defender; solte para abaixar." % k.call("shield")

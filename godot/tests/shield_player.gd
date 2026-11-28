@@ -1,6 +1,6 @@
 extends SceneTree
 ## Jogador de verdade (main.tscn) com escudo: fuzil só na mão direita, escudo na
-## esquerda; FIXA (ação "shield") levanta a guarda, que só anda (não corre).
+## esquerda; segurar o botão direito mantém a guarda, que só anda (não corre).
 ## godot --headless --path godot --quit-after 3000 --script res://tests/shield_player.gd
 ## Com imagens (sem --headless): ... -- --capture=C:/pasta
 const Grip = preload("res://scripts/characters/swat_grip.gd")
@@ -52,12 +52,22 @@ func _shot(player: Node3D, label: String, offset: Vector3) -> void:
 	(player.get("camera") as Camera3D).make_current()
 
 func _run() -> void:
+	root.get_node("Net").set_process(false)
+	root.get_node("Net").set("session_token", "")
+	root.get_node("Net").set("profile", {})
 	if not capture.is_empty():
 		DirAccess.make_dir_recursive_absolute(capture)
 	var scene = load("res://scenes/main.tscn").instantiate()
 	root.add_child(scene)
 	current_scene = scene
+	var deadline := Time.get_ticks_msec() + 20000
+	while not bool(scene.get("match_ready")) and Time.get_ticks_msec() < deadline:
+		await create_timer(0.02).timeout
 	var player: CharacterBody3D = scene.get_node("Jaime")
+	load("res://scripts/controls.gd").reset()
+	var pointer = load("res://scripts/pointer_mode.gd")
+	if DisplayServer.get_name() == "headless": pointer._touch = 1
+	pointer.capture()
 	player.position = Vector3(0, 0.1, 10)
 	player.set("yaw", 0.0)
 	player.set("pitch", 0.0)
@@ -72,7 +82,7 @@ func _run() -> void:
 	var weapon: Node3D = player.get("weapon_model")
 	var spread_two_hands := float(player.call("current_spread"))
 	# Sem escudo, FIXA não faz nada.
-	player.call("toggle_shield_guard")
+	player.call("update_shield_guard")
 	check(not bool(player.get("shield_raised")), "sem escudo a guarda não levanta")
 	player.call("set_shield", "tactical_shield")
 	await _frames(40)
@@ -86,8 +96,13 @@ func _run() -> void:
 	check(weapon != null and weapon.visible and skel.to_global(right).distance_to(right_grip) < 0.2, "fuzil continua na mão direita")
 	check(float(player.call("current_spread")) > spread_two_hands * 1.2, "fuzil numa mão só espalha mais")
 	await _shot(player, "jogador_fuzil_escudo_carregando", Vector3(-2.2, 1.6, -2.4))
-	await _press("shield")
-	check(bool(player.get("shield_raised")), "FIXA levanta a guarda")
+	var right_down := InputEventMouseButton.new()
+	right_down.button_index = MOUSE_BUTTON_RIGHT
+	right_down.pressed = true
+	Input.parse_input_event(right_down)
+	await _frames(2)
+	check(bool(player.get("shield_raised")), "Segurar defesa levanta a guarda")
+	check(not bool(player.get("aiming")), "Com escudo, botão direito defende sem abrir mira de arma")
 	await _frames(40)
 	check(float(avatar.get("shield_weight")) > 0.95, "avatar em guarda")
 	var face := shield.transform.basis.z
@@ -102,8 +117,12 @@ func _run() -> void:
 	Input.action_release("sprint")
 	Input.action_release("move_forward")
 	check(speed <= float(player.get("SHIELD_GUARD_SPEED")) + 0.05 and not bool(player.get("sprinting")), "em guarda não corre (%.2f m/s)" % speed)
-	await _press("shield")
-	check(not bool(player.get("shield_raised")), "FIXA de novo abaixa a guarda")
+	var right_up := InputEventMouseButton.new()
+	right_up.button_index = MOUSE_BUTTON_RIGHT
+	right_up.pressed = false
+	Input.parse_input_event(right_up)
+	await _frames(2)
+	check(not bool(player.get("shield_raised")), "Soltar defesa abaixa a guarda")
 	player.call("set_shield", "")
 	await _frames(20)
 	left = skel.get_bone_global_pose(Grip._bone(skel, "LeftHand")).origin

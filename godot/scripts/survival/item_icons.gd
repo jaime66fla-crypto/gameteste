@@ -1,10 +1,20 @@
 extends RefCounted
-## Ícones dos itens da Sobrevivência, desenhados em vetor (sem arquivos de
-## imagem): cada item tem um desenho chapado em tons sóbrios, com contorno
-## escuro, no mesmo estilo low-poly do jogo. Itens sem desenho próprio usam a
-## cor da categoria com uma letra.
+## Painted inventory art for the core survival catalog. The vector renderer below
+## remains available for every other item and unknown IDs.
 ##   ItemIcons.draw(canvas_item, "stone_axe", Rect2(...))
 
+const ITEM_ATLAS: Texture2D = preload("res://assets/ui/inventory/survival_items_atlas.png")
+const ATLAS_COLUMNS := 6
+const ATLAS_ROWS := 6
+## Row-major indices, matching the unmodified generated transparent sprite sheet.
+const ATLAS_ITEMS := {
+	"berries": 0, "stone": 1, "stick": 2, "fiber": 3, "wood": 4, "herb": 5,
+	"rope": 6, "bandage": 7, "stone_knife": 8, "stone_axe": 9, "stone_pick": 10, "club": 11,
+	"raw_meat": 12, "cooked_meat": 13, "hide": 14, "sack_bag": 15, "hide_bag": 16, "charcoal": 17,
+	"iron_ore": 18, "iron_bar": 19, "nails": 20, "iron_knife": 21, "iron_axe": 22, "iron_pick": 23,
+	"wood_shield": 24, "torch": 25, "bow": 26, "wood_spear": 27, "herbal_cure": 28, "fishing_rod": 29,
+	"raw_fish": 30, "cooked_fish": 31, "waterskin": 32, "leather_cap": 33, "leather_vest": 34, "nail_bat": 35,
+}
 const OUTLINE := Color(0.05, 0.05, 0.06, 0.85)
 const WOOD := Color("#8a6440")
 const WOOD_DARK := Color("#5c4128")
@@ -16,6 +26,21 @@ const CAT_COLOR := {"weapon": Color("#d0574a"), "ammo": Color("#d6a23e"), "armor
 
 ## Desenha o ícone de `id` dentro de `r` (quadrado de preferência).
 static func draw(ci: CanvasItem, id: String, r: Rect2, cat: String = "") -> void:
+	if ATLAS_ITEMS.has(id):
+		var index: int = ATLAS_ITEMS[id]
+		# Integer boundaries cover the original sheet exactly, including its final row.
+		var column := index % ATLAS_COLUMNS
+		var row := floori(float(index) / ATLAS_COLUMNS)
+		var atlas_size := ITEM_ATLAS.get_size()
+		var left := floorf(column * atlas_size.x / ATLAS_COLUMNS)
+		var top := floorf(row * atlas_size.y / ATLAS_ROWS)
+		var right := floorf((column + 1) * atlas_size.x / ATLAS_COLUMNS)
+		var bottom := floorf((row + 1) * atlas_size.y / ATLAS_ROWS)
+		var source := Rect2(left, top, right - left, bottom - top)
+		var side := minf(r.size.x, r.size.y) * 0.94
+		var destination := Rect2(r.get_center() - Vector2.ONE * side * 0.5, Vector2.ONE * side)
+		ci.draw_texture_rect_region(ITEM_ATLAS, destination, source)
+		return
 	var s := minf(r.size.x, r.size.y)
 	var o := r.position + (r.size - Vector2(s, s)) * 0.5
 	var p := func(x: float, y: float) -> Vector2: return o + Vector2(x, y) * s
