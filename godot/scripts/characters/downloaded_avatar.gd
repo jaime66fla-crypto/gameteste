@@ -290,6 +290,8 @@ func set_weapon_ready(value: bool) -> void:
 func raise_weapon_now() -> void:
 	weapon_ready = true
 	_pistol_low = 0.0
+	_run_carry = 0.0 # o primeiro tiro nunca sai da postura baixa
+	_long_low = 0.0
 	if aim_active:
 		aim_weight = 1.0
 	if ready_ok:
@@ -297,7 +299,7 @@ func raise_weapon_now() -> void:
 		# os puxaria e o cano saltava); só reaponta a arma na mão e toca o recuo.
 		if _stance > 0.001 and armed and is_instance_valid(bound_weapon):
 			_stance_shot = 0.0
-			_stance_mount(_smooth(_stance))
+			_stance_mount(1.0)
 		else:
 			_update_weapon_mount()
 
@@ -517,7 +519,7 @@ func _stance_mount(w: float) -> void:
 ## Mãos na arma: a direita fecha no punho e a esquerda vai para o apoio do modelo
 ## (guarda-mão nas armas longas; na pistola, envolvendo a mão do gatilho). Se o
 ## braço de apoio não alcança, a arma recua para perto do corpo, como na montagem normal.
-func _stance_hands(w: float) -> void:
+func _stance_hands(w: float, carry_weight: float = 0.0) -> void:
 	for side in ["Right", "Left"]:
 		var source := bound_weapon.get_node_or_null(side + "Grip") as Marker3D
 		var marker := weapon_mount.get_node_or_null(side + "Grip") as Marker3D
@@ -540,7 +542,8 @@ func _stance_hands(w: float) -> void:
 				continue
 			var origin: Vector3 = skeleton.get_bone_global_pose(upper).origin
 			var target: Vector3 = _stance_wrist(side)
-			var reach: float = (skeleton.get_bone_rest(lower).origin.length() + skeleton.get_bone_rest(hand).origin.length()) * STANCE_MAX_REACH[side]
+			var reach_limit := lerpf(float(STANCE_MAX_REACH[side]), 0.96, carry_weight)
+			var reach: float = (skeleton.get_bone_rest(lower).origin.length() + skeleton.get_bone_rest(hand).origin.length()) * reach_limit
 			if origin.distance_to(target) > reach:
 				weapon_mount.position -= (target - origin).normalized() * (origin.distance_to(target) - reach)
 				moved = true
@@ -552,7 +555,10 @@ func _stance_hands(w: float) -> void:
 		if w < 0.999:
 			for bone in _arm_chain(side):
 				saved[bone] = skeleton.get_bone_pose_rotation(bone)
-		Grip._solve_to_target(skeleton, side, _stance_wrist(side), _stance_hand_basis(side), _stance_pole(side))
+		var ax := _stance_axes()
+		var carry_pole := Vector3.DOWN + (ax.x if side == "Right" else -ax.x) * 0.3
+		var pole := _stance_pole(side).lerp(carry_pole, carry_weight)
+		Grip._solve_to_target(skeleton, side, _stance_wrist(side), _stance_hand_basis(side), pole)
 		Grip._close_fingers(skeleton, side)
 		for bone in saved:
 			skeleton.set_bone_pose_rotation(bone, (saved[bone] as Quaternion).slerp(skeleton.get_bone_pose_rotation(bone), w))
@@ -650,13 +656,77 @@ const LONG_LOW_RATE := 6.0 # 1/s
 var _long_low := 0.0
 
 func _apply_long_gun_low() -> void:
-	var want := armed and weapon_id not in ["pistol", "bow"] and not weapon_ready and not aim_active and current_clip in ["walk_with_rifle", "run_in_place"] and _reload_weight <= 0.001 and not _shield_in_hand()
+	var want := not (clean_locomotion and (_planar_speed > 2.3 or _run_carry > 0.001)) and armed and weapon_id not in ["pistol", "bow"] and not weapon_ready and not aim_active and current_clip in ["walk_with_rifle", "run_in_place"] and _reload_weight <= 0.001 and not _shield_in_hand()
 	_long_low = move_toward(_long_low, 1.0 if want else 0.0, _last_delta * LONG_LOW_RATE)
 	if _long_low <= 0.001 or not animation_player.has_animation("idle_with_rifle"):
 		return
 	var clip := animation_player.get_animation("idle_with_rifle")
 	var t := fmod(Time.get_ticks_msec() / 1000.0, maxf(clip.length, 0.01))
 	_blend_anim(clip, _tracks_of("idle_with_rifle"), t, _smooth(_long_low), "upper", false)
+
+# Corrida de transporte: as pernas e o tronco continuam no ciclo original.
+# Só a arma e os braços entram nesta camada; nada de congelar a coluna no idle.
+const RUN_CARRY_IN := 6.0
+const RUN_CARRY_OUT := 6.0
+var _run_carry := 0.0
+var _run_carry_sprint := 0.0
+
+func _update_run_carry(delta: float) -> void:
+	var want := clean_locomotion and armed and weapon_id in STANCE_WEAPONS and weapon_id != "pistol" \
+		and not weapon_ready and not aim_active and _planar_speed > 2.3 and not _airborne \
+		and crouch_weight < 0.01 and swim_weight < 0.01 and prone_weight < 0.01 \
+		and not prone_requested and not reloading and work_action.is_empty() and not bow_active \
+		and not _shield_in_hand() and not showcase_ready
+	_run_carry = move_toward(_run_carry, 1.0 if want else 0.0, delta * (RUN_CARRY_IN if want else RUN_CARRY_OUT))
+	_run_carry_sprint = _damp(_run_carry_sprint, clampf((_planar_speed - 4.6) / 2.0, 0.0, 1.0), 6.0)
+
+func _apply_run_carry() -> void:
+	if _run_carry <= 0.001 or not armed or weapon_id not in STANCE_WEAPONS or weapon_id == "pistol" or not is_instance_valid(bound_weapon):
+		return
+	var shoulder_bone := Grip._bone(skeleton, "RightArm")
+	if shoulder_bone < 0:
+		return
+	var w := _smooth(_run_carry)
+	var before := weapon_mount.transform
+	var up := skeleton.global_basis.y.normalized()
+	var forward := skeleton.global_basis.z.normalized()
+	var left := up.cross(forward).normalized()
+	# Balanço ligado à passada, nunca ao relógio do sistema. Oscilação pequena:
+	# a arma tem massa, não bombeia como um braço desarmado.
+	var phase := _clean_phase * TAU
+	var sway := sin(phase)
+	var bob := cos(phase * 2.0)
+	var down := deg_to_rad(lerpf(32.0, 42.0, _run_carry_sprint) + bob * 1.5)
+	var barrel := forward.rotated(up, deg_to_rad(20.0) + sway * 0.025).rotated(left, down).normalized()
+	var weapon_up := (up - barrel * up.dot(barrel)).normalized()
+	var target := Basis(weapon_up.cross(-barrel).normalized(), weapon_up, -barrel)
+	var local_basis := weapon_mount.global_basis.inverse() * bound_weapon.global_basis
+	weapon_mount.global_basis = target * local_basis.orthonormalized().inverse()
+	# Coronha fora da axila; braços dobrados e a mão de apoio sob o guarda-mão.
+	var shoulder := skeleton.to_global(skeleton.get_bone_global_pose(shoulder_bone).origin)
+	var length := float((bound_weapon.get_meta("dimensions_m", Vector3(0, 0, 0.8)) as Vector3).z)
+	var wrist := shoulder + forward * (0.24 + maxf(length - 0.8, 0.0) * 0.3) \
+		- up * (0.28 + bob * 0.008) + left * (-0.035 + sway * 0.012)
+	weapon_mount.global_position += wrist - skeleton.to_global(_stance_wrist("Right"))
+	if w < 0.999:
+		weapon_mount.transform = before.interpolate_with(weapon_mount.transform, w)
+	weapon_mount.transform.basis = weapon_mount.transform.basis.orthonormalized()
+	_stance_hands(1.0, w)
+	# A torção da corrida pode aproximar a coronha da mandíbula, mesmo com
+	# as mãos alcançando a arma. Afasta a ponta da coronha da cabeça e resolve
+	# a empunhadura de novo (a cabeça não deve ser um apoio para o fuzil).
+	var head_bone := Grip._bone(skeleton, "Head")
+	var muzzle := bound_weapon.get_node_or_null("Muzzle") as Marker3D
+	if head_bone >= 0 and muzzle != null:
+		var head := skeleton.to_global(skeleton.get_bone_global_pose(head_bone).origin)
+		for iteration in 6:
+			var stock := muzzle.global_position + bound_weapon.global_basis.z.normalized() * length
+			var offset := stock - head
+			var gap := offset.length()
+			if gap >= 0.145 * w or gap < 0.0001:
+				break
+			weapon_mount.global_position += offset / gap * (0.145 * w - gap)
+			_stance_hands(1.0, w)
 
 ## Giro do quadril da pistola pronta andando de lado (ver _play_unarmed).
 var _aim_hip_target := 0.0
@@ -740,6 +810,7 @@ func animate(delta: float, move_amount: float, running: bool, crouched: bool, _a
 	prone_weight = move_toward(prone_weight, 1.0 if prone_requested and not airborne else 0.0, delta * 3.0)
 	crouch_weight = move_toward(crouch_weight, 1.0 if crouched and not airborne and prone_weight < 0.01 and not prone_requested else 0.0, delta * 6.0)
 	unarmed_weight = move_toward(unarmed_weight, 0.0 if _body_armed() else 1.0, delta * 6.0)
+	_update_run_carry(delta)
 	animation_player.advance(delta)
 	var moving := move_amount > 0.08 and not airborne
 	locomotion_active = moving
@@ -949,6 +1020,8 @@ func _finish_pose() -> void:
 		_update_weapon_mount()
 	if _stance > 0.001 and armed and is_instance_valid(bound_weapon) and not hands_busy:
 		_apply_ual_stance()
+	if not hands_busy:
+		_apply_run_carry()
 	_apply_shield()
 	_apply_overlay()
 	_place_shield()

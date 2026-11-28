@@ -1032,9 +1032,10 @@ func _update_climb(delta: float) -> void:
         if sound_fx != null and sound_fx.has_method("landing"):
             sound_fx.call("landing", 0.1)
 
-## Postura de tiro sempre pronta (como no fps-tatico): com arma de fogo na mão o corpo fica
-## sempre de frente para a mira, arma levantada nas duas mãos (downloaded_avatar.gd: _apply_ual_stance).
+## Parado/andando devagar conserva a postura pronta; correndo sem mirar nem
+## tiro recente, leva a arma baixa e acompanha a direção do deslocamento.
 const ALWAYS_READY := true
+const ARMED_TRAVEL_SPEED := 2.3 # acima do passo, libera a corrida de transporte
 
 ## Arma de fogo na mão (não guardada, sem arma branca nem arco).
 func _firearm_in_hand() -> bool:
@@ -1042,9 +1043,10 @@ func _firearm_in_hand() -> bool:
 
 ## Arma de fogo na mão, baixa: não está mirando nem atirou há pouco.
 func _weapon_lowered() -> bool:
-    if ALWAYS_READY:
-        return false
-    return _firearm_in_hand() and not aiming and _weapon_ready_left <= 0.0
+    var travelling := Vector2(velocity.x, velocity.z).length() > ARMED_TRAVEL_SPEED
+    return _firearm_in_hand() and not aiming and _weapon_ready_left <= 0.0 \
+        and not reloading and not prone and not crouching and not swimming \
+        and (travelling or not ALWAYS_READY)
 
 func face_aim(seconds: float) -> void:
     _face_aim_left = maxf(_face_aim_left, seconds)
@@ -1671,7 +1673,7 @@ func _animate_avatar(delta: float, input_amount: float, grounded: bool) -> void:
             # logo depois de um tiro; no resto do tempo vai baixa (pistola ao
             # lado do quadril, arma longa no colo) e o corpo vira para onde anda.
             _weapon_ready_left = maxf(0.0, _weapon_ready_left - delta)
-            var weapon_ready := aiming or _weapon_ready_left > 0.0 or (ALWAYS_READY and _firearm_in_hand())
+            var weapon_ready := aiming or _weapon_ready_left > 0.0 or (ALWAYS_READY and _firearm_in_hand() and not _weapon_lowered())
             aim_ready = aim_ready and weapon_ready
             if humanoid_avatar.has_method("set_weapon_ready"):
                 humanoid_avatar.call("set_weapon_ready", weapon_ready)
