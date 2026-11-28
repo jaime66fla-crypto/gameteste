@@ -46,9 +46,12 @@ func _run() -> void:
             InputMap.add_action("fire")
         Input.action_press("fire")
         if _press(menu,"StartButton"):
-            await process_frame
-            await process_frame
-            _check(current_scene.get_node_or_null("Jaime") != null, "Start enters the actual test match")
+            var load_deadline := Time.get_ticks_msec() + 20000
+            while Time.get_ticks_msec() < load_deadline:
+                await create_timer(0.02).timeout
+                if current_scene != null and current_scene.scene_file_path == "res://scenes/main.tscn" and bool(current_scene.get("match_ready")):
+                    break
+            _check(current_scene != null and current_scene.get_node_or_null("Jaime") != null, "Start enters the actual test match")
             _check(not Input.is_action_pressed("fire"), "Menu click does not fire a shot when match starts")
             if current_scene.has_method("return_to_menu"):
                 current_scene.call("return_to_menu")

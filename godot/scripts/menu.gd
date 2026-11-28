@@ -2,6 +2,8 @@ extends Control
 const PointerMode = preload("res://scripts/pointer_mode.gd")
 const Settings = preload("res://scripts/game_settings.gd")
 const CharacterRegistry = preload("res://scripts/characters/character_registry.gd")
+const MenuStage = preload("res://scripts/ui/menu_stage.gd")
+const MenuIcons = preload("res://scripts/ui/menu_icons.gd")
 const CharacterCard = preload("res://scripts/characters/character_card.gd")
 const WardrobeVault = preload("res://scripts/characters/wardrobe_vault.gd")
 const UiTheme = preload("res://scripts/ui/ui_theme.gd")
@@ -27,7 +29,7 @@ const MUTED := Color("#8d9a98")
 const DIM := Color("#5f6d6c")
 const PANEL := Color(0.045, 0.065, 0.075, 0.88)
 const LINE := Color(1, 1, 1, 0.09)
-const COMPACT_WIDTH := 980.0
+const COMPACT_WIDTH := 1100.0
 
 ## Animated smoke, warm glow from below, scanlines and vignette.
 const BACKGROUND_SHADER := """
@@ -63,8 +65,10 @@ void fragment() {
 
 var shell: MarginContainer
 var hub: Control
-var brasas_chip: Control # saldo + botão "+" no canto superior esquerdo da tela principal
+var brasas_chip: Control # saldo + botão "+" no cabeçalho da tela principal
 var hub_compact := false
+var hub_stage: Control
+var leaderboard_expanded := false
 var main_notice := ""
 var embers: CPUParticles2D
 const INTER_PATH := "res://assets/fonts/InterVariable.ttf"
@@ -284,13 +288,13 @@ func _save_ranks_open(open: bool) -> void:
 ## Every rank with its XP, in small print; the player's current one highlighted.
 ## O título é um botão que esconde/mostra a lista.
 func _rank_ladder(current: String, parent: Node) -> void:
-    var open := _ranks_open()
+    var open := false # o hub abre limpo; lista completa continua acessível
     var toggle := Button.new()
     toggle.name = "RankLadderToggle"
     toggle.flat = true
     toggle.alignment = HORIZONTAL_ALIGNMENT_LEFT
     toggle.focus_mode = Control.FOCUS_NONE
-    toggle.add_theme_font_size_override("font_size", 10)
+    toggle.add_theme_font_size_override("font_size", 12)
     if caps_font != null:
         toggle.add_theme_font_override("font", caps_font)
     for state in ["font_color", "font_pressed_color", "font_focus_color"]:
@@ -317,7 +321,7 @@ func _rank_ladder(current: String, parent: Node) -> void:
     ladder.text = "  •  ".join(parts)
     ladder.visible = open
     parent.add_child(ladder)
-    var label_for := func(is_open: bool) -> String: return ("▾  " if is_open else "▸  ") + "PATENTES (XP)" + ("" if is_open else "  ·  mostrar")
+    var label_for := func(is_open: bool) -> String: return "▾  OCULTAR PATENTES" if is_open else "▸  VER PATENTES"
     toggle.text = label_for.call(open)
     toggle.pressed.connect(func():
         ladder.visible = not ladder.visible
@@ -326,6 +330,7 @@ func _rank_ladder(current: String, parent: Node) -> void:
 
 func _clear() -> void:
     friends_screen_open = false
+    hub_stage = null
     if chat_dock != null:
         chat_dock.set("shown", false) # o chat só fica na tela principal
         chat_dock.call("refresh")
@@ -382,97 +387,149 @@ func _show_main(notice: String = "") -> void:
     shell.visible = false
     var view := get_viewport_rect().size
     hub_compact = view.x < COMPACT_WIDTH
-    var root := MarginContainer.new()
+    var root := Control.new()
     root.name = "MainHub"
+    root.mouse_filter = Control.MOUSE_FILTER_IGNORE
     hub = root
     add_child(root)
     move_child(root, shell.get_index() + 1)
     root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-    var side_margin := 24 if hub_compact else int(clampf(view.x * 0.055, 40, 96))
-    var top_margin := 20 if hub_compact else int(clampf(view.y * 0.06, 28, 64))
+    if not hub_compact:
+        hub_stage = MenuStage.new()
+        hub_stage.name = "MenuStage"
+        root.add_child(hub_stage)
+        hub_stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+
+    var header := MarginContainer.new()
+    header.name = "MainHeader"
+    header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    root.add_child(header)
+    header.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+    header.offset_left = 32
+    header.offset_right = -32
+    header.offset_top = 24
+    var head := HBoxContainer.new()
+    head.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    header.add_child(head)
+    _brand(head)
+    var head_gap := Control.new()
+    head_gap.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    head_gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    head.add_child(head_gap)
     if Net.is_logged_in():
-        top_margin = maxi(top_margin, 54) # espaço para o saldo de Brasas no canto
-        _build_brasas_chip(side_margin)
-    for edge in ["left","right"]:
-        root.add_theme_constant_override("margin_" + edge, side_margin)
-    for edge in ["top","bottom"]:
-        root.add_theme_constant_override("margin_" + edge, top_margin)
+        _build_brasas_chip(32)
+        remove_child(brasas_chip)
+        head.add_child(brasas_chip)
+        brasas_chip.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+
+    var body := MarginContainer.new()
+    body.name = "MainBody"
+    body.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    root.add_child(body)
+    body.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    body.offset_left = 32
+    body.offset_right = -32
+    body.offset_top = 126
+    body.offset_bottom = -78
     var scroll := ScrollContainer.new()
+    scroll.name = "HubScroll"
     scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-    root.add_child(scroll)
-    var columns: BoxContainer
-    if hub_compact:
-        columns = VBoxContainer.new()
-    else:
-        columns = HBoxContainer.new()
-    columns.add_theme_constant_override("separation", 28 if hub_compact else 56)
+    scroll.mouse_filter = Control.MOUSE_FILTER_PASS
+    body.add_child(scroll)
+    var columns: BoxContainer = VBoxContainer.new() if hub_compact else HBoxContainer.new()
+    columns.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    columns.add_theme_constant_override("separation", 20)
     columns.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     columns.size_flags_vertical = Control.SIZE_EXPAND_FILL
     scroll.add_child(columns)
-
     var left := VBoxContainer.new()
     left.name = "MainLeft"
-    left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    left.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    left.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    left.custom_minimum_size.x = 0.0 if hub_compact else 384.0
+    left.size_flags_horizontal = Control.SIZE_EXPAND_FILL if hub_compact else Control.SIZE_FILL
     left.add_theme_constant_override("separation", 0)
     columns.add_child(left)
-    _brand(left)
-    _spacer(left, 28.0, not hub_compact)
-
     var nav := VBoxContainer.new()
     nav.name = "MainNav"
-    nav.add_theme_constant_override("separation", 8)
-    nav.custom_minimum_size.x = 0.0 if hub_compact else 440.0
-    nav.size_flags_horizontal = Control.SIZE_FILL if hub_compact else Control.SIZE_SHRINK_BEGIN
+    nav.add_theme_constant_override("separation", 9)
     left.add_child(nav)
     var logged := Net.is_logged_in()
     var first: Button
     if logged:
-        first = _nav_button(nav, "Jogar online", "MultiplayerButton", _show_multiplayer, true, "Combate e Sobrevivência")
+        first = _nav_button(nav, "Jogar online", "MultiplayerButton", _show_multiplayer, true, "Combate e sobrevivência")
     else:
-        first = _nav_button(nav, "Entrar / criar conta", "LoginButton", func(): _show_login(false), true)
-    _nav_button(nav, "Treino offline", "StartButton", _start_match, false, "Bonecos de teste")
-    _nav_divider(nav)
+        first = _nav_button(nav, "Entrar / criar conta", "LoginButton", func(): _show_login(false), true, "Seu próximo combate começa aqui")
+    _nav_button(nav, "Treino offline", "StartButton", _start_match)
     if logged:
-        var requests: int = Net.friends_data.get("requests",[]).size()
         var friends := _nav_button(nav, "Amigos", "FriendsButton", _show_friends)
+        var requests: int = Net.friends_data.get("requests", []).size()
         if requests > 0:
             _nav_badge(friends, "%d pedido%s" % [requests, "s" if requests > 1 else ""])
-    # Cofre: personagens, roupas e skins de armas da conta. Loja: o que falta comprar.
-    _nav_button(nav, "Cofre", "CharactersButton", _show_characters, false, _selected_character_name())
-    _nav_button(nav, "Loja", "StoreButton", _show_store, false, ("%s Brasas" % StoreCatalog.format_amount(StoreCatalog.balance())) if logged else "Entre para comprar")
+    _nav_button(nav, "Cofre", "CharactersButton", _show_characters)
+    _nav_button(nav, "Loja", "StoreButton", _show_store)
     _nav_button(nav, "Configurações", "ConfigButton", _show_config)
-    _nav_divider(nav)
+    if not notice.is_empty():
+        var warn := _label(notice, 13, Color("#f0a08a"), left)
+        warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+    _spacer(left, 22, true)
     var quiet := HBoxContainer.new()
-    quiet.add_theme_constant_override("separation", 8)
-    nav.add_child(quiet)
+    quiet.add_theme_constant_override("separation", 10)
+    left.add_child(quiet)
     if logged:
         _quiet_button(quiet, "Sair da conta", "LogoutButton", func():
             Net.logout()
             _show_login(false))
     _quiet_button(quiet, "Sair do jogo", "ExitButton", func(): get_tree().quit())
 
-    if not notice.is_empty():
-        _spacer(left, 14.0, false)
-        var warn := _label(notice, 14, Color("#f0a08a"), left)
-        warn.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
-        warn.custom_minimum_size.x = 0.0 if hub_compact else 440.0
-        warn.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if not hub_compact else Control.SIZE_FILL
-    _spacer(left, 24.0, not hub_compact)
-    _footer(left)
-
+    var rotate := Control.new()
+    rotate.name = "CharacterRotateArea"
+    rotate.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+    rotate.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    rotate.custom_minimum_size = Vector2(170, 360 if hub_compact else 0)
+    rotate.mouse_filter = Control.MOUSE_FILTER_STOP
+    rotate.mouse_default_cursor_shape = Control.CURSOR_HSIZE
+    rotate.focus_mode = Control.FOCUS_ALL
+    rotate.tooltip_text = "Arraste para girar em 360° · Setas para girar · Home para centralizar"
+    columns.add_child(rotate)
+    if hub_compact:
+        hub_stage = MenuStage.new()
+        hub_stage.name = "MenuStage"
+        rotate.add_child(hub_stage)
+        hub_stage.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    rotate.gui_input.connect(func(event: InputEvent):
+        if is_instance_valid(hub_stage):
+            hub_stage.handle_rotation_input(event, rotate))
+    var rotate_hint := _plain("↔  ARRASTE PARA GIRAR 360°", 10, MUTED, caps_font)
+    rotate_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+    rotate_hint.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+    rotate.add_child(rotate_hint)
+    rotate_hint.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+    rotate_hint.offset_top = -32
+    rotate_hint.offset_bottom = -8
     var side := VBoxContainer.new()
     side.name = "MainSide"
-    side.alignment = BoxContainer.ALIGNMENT_CENTER
-    side.custom_minimum_size.x = 0.0 if hub_compact else clampf(view.x * 0.3, 360, 440)
-    side.size_flags_vertical = Control.SIZE_EXPAND_FILL
+    side.custom_minimum_size.x = 0.0 if hub_compact else 352.0
+    side.size_flags_horizontal = Control.SIZE_EXPAND_FILL if hub_compact else Control.SIZE_FILL
+    side.add_theme_constant_override("separation", 14)
     columns.add_child(side)
-    side.add_theme_constant_override("separation", 16)
     if logged:
         _profile_panel(side)
     else:
         _offline_panel(side)
     _leaderboard_panel(side)
+    var footer := PanelContainer.new()
+    footer.name = "FooterBar"
+    var footer_style := _box(Color(0.035, 0.04, 0.045, 0.94), Color(1, 1, 1, 0.12), 0, 0)
+    footer_style.border_width_top = 1
+    footer_style.content_margin_left = 32
+    footer_style.content_margin_right = 180
+    footer_style.content_margin_top = 18
+    footer_style.content_margin_bottom = 18
+    footer.add_theme_stylebox_override("panel", footer_style)
+    root.add_child(footer)
+    footer.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+    footer.offset_top = -58
+    _footer(footer)
     first.grab_focus()
     _animate_in(nav.get_children() + [side])
     _show_chat_dock()
@@ -512,41 +569,24 @@ func _spacer(parent: Node, height: float, expand: bool) -> void:
 func _brand(parent: Node) -> void:
     var row := HBoxContainer.new()
     row.name = "Brand"
-    row.add_theme_constant_override("separation", 20)
+    row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    row.add_theme_constant_override("separation", 18)
     parent.add_child(row)
-    var texture := load("res://icon.png") as Texture2D
-    if texture != null:
-        var logo := TextureRect.new()
-        logo.name = "GameLogo"
-        logo.texture = texture
-        logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-        logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-        var side := 64.0 if hub_compact else 92.0
-        logo.custom_minimum_size = Vector2(side, side)
-        logo.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-        logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
-        row.add_child(logo)
+    var logo := TextureRect.new()
+    logo.name = "GameLogo"
+    logo.texture = load("res://icon.png") as Texture2D
+    logo.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+    logo.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+    logo.custom_minimum_size = Vector2(64, 64)
+    logo.mouse_filter = Control.MOUSE_FILTER_IGNORE
+    row.add_child(logo)
     var words := VBoxContainer.new()
-    words.add_theme_constant_override("separation", 2)
-    words.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+    words.add_theme_constant_override("separation", 1)
     row.add_child(words)
-    var kicker := _plain("SHOOTER TÁTICO ONLINE", 13, ACCENT, caps_font)
-    words.add_child(kicker)
-    var title := _plain("CAMPO DE FOGO", 40 if hub_compact else 62, TEXT, title_font)
+    var title := _plain("CAMPO DE FOGO", 30 if hub_compact else 38, TEXT, title_font)
     title.name = "GameTitle"
-    title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.55))
-    title.add_theme_constant_override("shadow_offset_y", 4)
-    title.add_theme_constant_override("shadow_outline_size", 6)
     words.add_child(title)
-    var bars := HBoxContainer.new()
-    bars.add_theme_constant_override("separation", 6)
-    words.add_child(bars)
-    for spec in [[72.0, ACCENT], [22.0, ACCENT_HOT], [10.0, Color(1,1,1,0.25)]]:
-        var bar := ColorRect.new()
-        bar.custom_minimum_size = Vector2(spec[0], 4)
-        bar.color = spec[1]
-        bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-        bars.add_child(bar)
+    words.add_child(_plain("SHOOTER TÁTICO ONLINE", 11, ACCENT, caps_font))
 
 ## Left-aligned label that does not wrap (brand, captions, footer).
 func _plain(text: String, font_size: int, color: Color, font: Font = null) -> Label:
@@ -559,56 +599,49 @@ func _plain(text: String, font_size: int, color: Color, font: Font = null) -> La
     label.mouse_filter = Control.MOUSE_FILTER_IGNORE
     return label
 
-## Big angled menu entry; the hint sits on the right in small caps.
+## Navegação com ícone, foco e borda âmbar; o botão principal inclui subtítulo.
 func _nav_button(parent: Node, text: String, node_name: String, action: Callable, primary: bool = false, hint: String = "") -> Button:
     var button := Button.new()
     button.name = node_name
     button.text = text.to_upper()
     button.alignment = HORIZONTAL_ALIGNMENT_LEFT
-    button.custom_minimum_size.y = 62.0 if primary else 50.0
-    button.add_theme_font_size_override("font_size", 22 if primary else 18)
+    button.custom_minimum_size.y = 84.0 if primary else 54.0
+    button.add_theme_font_size_override("font_size", 24 if primary else 19)
     button.add_theme_font_override("font", title_font)
+    button.icon = MenuIcons.icon(node_name, primary)
+    button.add_theme_constant_override("h_separation", 20)
     button.focus_mode = Control.FOCUS_ALL
-    var skew := Vector2(-0.16, 0)
-    for state in ["normal","hover","pressed","focus"]:
-        var box: StyleBoxFlat
-        if primary:
-            box = _box(ACCENT, ACCENT, 0, 2)
-            if state == "hover" or state == "focus":
-                box.bg_color = ACCENT.lightened(0.14)
-                box.shadow_color = Color(ACCENT, 0.35)
-                box.shadow_size = 14
-            elif state == "pressed":
-                box.bg_color = ACCENT_HOT
-        else:
-            box = _box(Color(1,1,1,0.035), Color(1,1,1,0.14), 0, 2)
+    button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+    for state in ["normal", "hover", "pressed", "focus"]:
+        var box := _box(ACCENT if primary else Color(0.045, 0.05, 0.055, 0.91), Color("#d49a43") if primary else Color(0.65, 0.53, 0.36, 0.42), 1, 5)
+        if state in ["hover", "focus"]:
+            box.bg_color = ACCENT.lightened(0.12) if primary else Color(0.18, 0.14, 0.085, 0.97)
+            box.border_color = ACCENT
             box.border_width_left = 3
-            if state == "hover" or state == "focus":
-                box.bg_color = Color(ACCENT, 0.13)
-                box.border_color = ACCENT
-                box.border_width_left = 5
-            elif state == "pressed":
-                box.bg_color = Color(ACCENT, 0.24)
-                box.border_color = ACCENT
-        box.skew = skew
-        box.content_margin_left = 30
-        box.content_margin_right = 24
+        elif state == "pressed":
+            box.bg_color = ACCENT_HOT if primary else Color(ACCENT, 0.23)
+        box.content_margin_left = 24
+        box.content_margin_right = 42
+        box.content_margin_top = 0
+        box.content_margin_bottom = 19 if primary and not hint.is_empty() else 0
         button.add_theme_stylebox_override(state, box)
-    var ink := Color("#1a1208") if primary else TEXT
-    for state in ["font_color","font_focus_color","font_pressed_color"]:
+    var ink := Color("#21170a") if primary else TEXT
+    for state in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
         button.add_theme_color_override(state, ink)
-    button.add_theme_color_override("font_hover_color", Color("#1a1208") if primary else Color("#ffffff"))
-    if not hint.is_empty():
-        var tip := _plain(hint.to_upper(), 11, Color(0.1, 0.07, 0.03, 0.75) if primary else DIM, caps_font)
+    var arrow := _plain("›", 27, ink)
+    arrow.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+    arrow.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+    button.add_child(arrow)
+    arrow.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+    arrow.offset_right = -18
+    if primary and not hint.is_empty():
+        var tip := _plain(hint, 13, Color("#39260e"))
         tip.name = "Hint"
-        tip.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-        tip.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
         button.add_child(tip)
-        tip.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-        tip.offset_right = -26
-        if not primary:
-            button.mouse_entered.connect(func(): tip.add_theme_color_override("font_color", ACCENT))
-            button.mouse_exited.connect(func(): tip.add_theme_color_override("font_color", DIM))
+        tip.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+        tip.offset_left = 72
+        tip.offset_top = -30
+        tip.offset_bottom = -10
     if action.is_valid():
         button.pressed.connect(action)
     parent.add_child(button)
@@ -656,7 +689,6 @@ func _quiet_button(parent: Node, text: String, node_name: String, action: Callab
         if state != "normal":
             box.bg_color = Color(ACCENT_HOT, 0.14)
             box.border_color = ACCENT_HOT
-        box.skew = Vector2(-0.16, 0)
         button.add_theme_stylebox_override(state, box)
     button.add_theme_color_override("font_color", MUTED)
     for state in ["font_hover_color","font_focus_color","font_pressed_color"]:
@@ -737,40 +769,29 @@ func _show_terms() -> void:
             previous.grab_focus())
     add_child(overlay)
 
-## Dark card with a thin accent strip on top; returns the column to fill.
+## Painel escuro com borda âmbar; retorna a coluna de conteúdo.
 func _side_panel(parent: Node, panel_name: String) -> VBoxContainer:
-    var holder := VBoxContainer.new()
+    var holder := PanelContainer.new()
     holder.name = panel_name
-    holder.add_theme_constant_override("separation", 0)
     parent.add_child(holder)
-    var strip := ColorRect.new()
-    strip.color = ACCENT
-    strip.custom_minimum_size = Vector2(0, 3)
-    strip.mouse_filter = Control.MOUSE_FILTER_IGNORE
-    holder.add_child(strip)
-    var panel := PanelContainer.new()
-    var box := _box(PANEL, LINE, 1, 0)
-    box.border_width_top = 0
-    box.corner_radius_bottom_left = 4
-    box.corner_radius_bottom_right = 4
-    box.shadow_color = Color(0, 0, 0, 0.4)
-    box.shadow_size = 22
-    for side in ["left","right"]:
-        box.set("content_margin_" + side, 22)
-    for side in ["top","bottom"]:
-        box.set("content_margin_" + side, 18)
-    panel.add_theme_stylebox_override("panel", box)
-    holder.add_child(panel)
+    var box := _box(Color(0.035, 0.042, 0.047, 0.94), Color(ACCENT, 0.62), 1, 6)
+    box.shadow_color = Color(0, 0, 0, 0.35)
+    box.shadow_size = 12
+    box.content_margin_left = 18
+    box.content_margin_right = 18
+    box.content_margin_top = 16
+    box.content_margin_bottom = 16
+    holder.add_theme_stylebox_override("panel", box)
     var stack := VBoxContainer.new()
     stack.add_theme_constant_override("separation", 12)
-    panel.add_child(stack)
+    holder.add_child(stack)
     return stack
 
 ## Player card: avatar initial, name, rank, XP progress, stats and rank ladder.
 func _profile_panel(parent: Node) -> void:
     var profile: Dictionary = Net.profile
     var stack := _side_panel(parent, "ProfilePanel")
-    stack.add_child(_plain("PERFIL DO OPERADOR", 12, MUTED, caps_font))
+    stack.add_child(_plain("▎ PERFIL DO OPERADOR", 14, TEXT, caps_font))
     var who := HBoxContainer.new()
     who.add_theme_constant_override("separation", 14)
     stack.add_child(who)
@@ -781,17 +802,17 @@ func _profile_panel(parent: Node) -> void:
     names.size_flags_vertical = Control.SIZE_SHRINK_CENTER
     names.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     who.add_child(names)
-    var name_label := _plain(player_name, 26, TEXT, title_font)
+    var name_label := _plain(player_name, 23, TEXT, title_font)
     name_label.name = "ProfileName"
     name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
     names.add_child(name_label)
     names.add_child(_plain(str(profile.get("rank","Recruta")).to_upper(), 13, ACCENT, caps_font))
     var edit := Button.new()
     edit.name = "EditProfileButton"
-    edit.text = "✎  Editar"
+    edit.text = "✎"
     edit.tooltip_text = "Trocar nick e foto"
     edit.flat = true
-    edit.focus_mode = Control.FOCUS_NONE
+    edit.focus_mode = Control.FOCUS_ALL
     edit.size_flags_vertical = Control.SIZE_SHRINK_CENTER
     edit.add_theme_font_size_override("font_size", 12)
     if caps_font != null:
@@ -837,7 +858,7 @@ func _profile_panel(parent: Node) -> void:
 func _stat_tile(caption: String, value: int) -> PanelContainer:
     var tile := PanelContainer.new()
     tile.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-    var box := _box(Color(1,1,1,0.035), Color(1,1,1,0.06), 1, 3)
+    var box := _box(Color(1,1,1,0.025), Color(0.65,0.53,0.36,0.3), 1, 4)
     for side in ["left","right"]:
         box.set("content_margin_" + side, 8)
     for side in ["top","bottom"]:
@@ -896,19 +917,19 @@ var leaderboard_compact := false
 var leaderboard_rows := LEADERBOARD_ROWS
 
 ## Top players by XP, loaded from the server; last result shown while it refreshes.
-## Sempre o top 10; telas baixas usam linhas finas (uma linha só) para caber sem rolar.
+## Pódio compacto no hub; a lista completa continua acessível pelo botão abaixo.
 func _leaderboard_panel(parent: Node) -> void:
     leaderboard_compact = get_viewport_rect().size.y < 860.0
-    leaderboard_rows = LEADERBOARD_ROWS
+    leaderboard_rows = LEADERBOARD_ROWS if leaderboard_expanded else 3
     var stack := _side_panel(parent, "LeaderboardPanel")
     stack.add_theme_constant_override("separation", 8)
     var head := HBoxContainer.new()
     stack.add_child(head)
-    head.add_child(_plain("RANKING DOS JOGADORES", 12, MUTED, caps_font))
+    head.add_child(_plain("▎ RANKING DOS JOGADORES", 12, TEXT, caps_font))
     var gap := Control.new()
     gap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
     head.add_child(gap)
-    head.add_child(_plain("TOP %d  •  XP" % leaderboard_rows, 11, DIM, caps_font))
+
     var list := VBoxContainer.new()
     list.name = "LeaderboardList"
     list.add_theme_constant_override("separation", 4)
@@ -917,6 +938,18 @@ func _leaderboard_panel(parent: Node) -> void:
         list.add_child(_plain("Carregando ranking...", 13, DIM))
     else:
         _fill_leaderboard(list, leaderboard_cache)
+    var more := Button.new()
+    more.name = "ExpandLeaderboardButton"
+    more.text = "▴  RECOLHER RANKING" if leaderboard_expanded else "▸  VER RANKING COMPLETO"
+    more.alignment = HORIZONTAL_ALIGNMENT_LEFT
+    more.custom_minimum_size.y = 32
+    more.flat = true
+    more.add_theme_font_size_override("font_size", 11)
+    more.add_theme_color_override("font_color", ACCENT)
+    stack.add_child(more)
+    more.pressed.connect(func():
+        leaderboard_expanded = not leaderboard_expanded
+        _show_main(main_notice))
     _refresh_leaderboard(list)
 
 func _refresh_leaderboard(list: VBoxContainer) -> void:
@@ -965,8 +998,8 @@ func _leaderboard_row(entry: Dictionary, mine: bool) -> PanelContainer:
     var box := _box(Color(ACCENT, 0.14) if mine else Color(1, 1, 1, 0.025), ACCENT if mine else Color.TRANSPARENT, 1 if mine else 0, 3)
     box.content_margin_left = 10
     box.content_margin_right = 12
-    box.content_margin_top = 1 if leaderboard_compact else 5
-    box.content_margin_bottom = 1 if leaderboard_compact else 5
+    box.content_margin_top = 6
+    box.content_margin_bottom = 6
     row.add_theme_stylebox_override("panel", box)
     var line := HBoxContainer.new()
     line.add_theme_constant_override("separation", 10)
@@ -976,7 +1009,7 @@ func _leaderboard_row(entry: Dictionary, mine: bool) -> PanelContainer:
     var place_text := "#%d" % place if place > 0 else "100+"
     var place_color: Color = MEDALS[place - 1] if place >= 1 and place <= 3 else DIM
     var place_label := _plain(place_text, 13 if leaderboard_compact else 15, place_color, title_font)
-    place_label.custom_minimum_size.x = 44
+    place_label.custom_minimum_size.x = 24
     line.add_child(place_label)
     line.add_child(_avatar_badge(str(entry.get("name", "")), true, 20.0 if leaderboard_compact else 26.0, int(entry.get("avatar", 0)), false))
     var names := VBoxContainer.new()
