@@ -248,7 +248,7 @@ dialog .msg { margin-top: .6rem; }
   const packs = document.getElementById("packs");
   PACKS.forEach((p, i) => {
     const card = el("article", "pack" + (p.destaque ? " featured" : ""));
-    card.append(el("span", "kicker", p.destaque ? "Mais escolhido" : "Pacote"));
+    card.append(el("span", "kicker", p.destaque ? "Destaque" : "Pacote"));
     card.insertAdjacentHTML("beforeend", FLAME.replaceAll("{i}", i));
     card.append(el("div", "amount", num(p.brasas)), el("div", "unit", "Brasas"),
       el("div", "bonus", p.bonus > 0 ? "inclui +" + num(p.bonus) + " de bônus" : " "),
